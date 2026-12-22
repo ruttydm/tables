@@ -281,6 +281,9 @@ pub mod icons {
         TABLE r#"<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8.25h14M8 8.25V16"/>"#;
         WARN r#"<path d="M10 3.75l7 12.5H3zM10 8.5v3.5M10 14.25h.01"/>"#;
         UP r#"<path d="M6 12l4-4 4 4"/>"#;
+        AHEAD r#"<path stroke-width="1.6" d="M8 6l4 4-4 4"/>"#;
+        GO r#"<path stroke-width="1.8" d="M7 13l6.5-6.5M8 6h6v6"/>"#;
+        FOLDER r#"<path d="M3 6a1.75 1.75 0 0 1 1.75-1.75h3l1.75 2h5.75A1.75 1.75 0 0 1 17 8v6a1.75 1.75 0 0 1-1.75 1.75H4.75A1.75 1.75 0 0 1 3 14z"/>"#;
         CLOSE r#"<path d="M6 6l8 8M14 6l-8 8"/>"#;
         CHECK r#"<path d="M4.5 10.5l3.5 3.5 7.5-8"/>"#;
     }

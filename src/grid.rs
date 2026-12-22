@@ -4,7 +4,7 @@
 //! and the selection one box, however large the sheet.
 
 use rune::{
-    Align, Color, Cursor, Drag, El, Key, Phase, PointerPress, Spring, Tx, col, el, icon, text,
+    Align, Color, Cursor, Drag, El, Key, Phase, PointerPress, Spring, Tx, col, el, icon, row, text,
     text_input,
 };
 use rune_kit::{Kit, ScrollBar};
@@ -17,6 +17,7 @@ use crate::engine::schema::Money;
 use crate::engine::{
     Format, HAlign, Pos, Rect, Sheet, Tint, Value, col_name, locale, parse, value,
 };
+use crate::links::Lead;
 use crate::theme::{Theme, cell_font, font, icons, sized_width};
 use crate::top;
 
@@ -66,19 +67,151 @@ fn strip_height(app: &App) -> f32 {
         }
 }
 
+/// The height of a line of text that goes on under another.
+const LINE_H: f32 = 17.0;
+
+/// The rows that are higher than usual, for their large text or because text goes on under itself.
+#[derive(Clone, Debug, Default)]
+pub struct Tall {
+    rows: Vec<TallRow>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TallRow {
+    row: u32,
+    more: f32,
+    /// What the rows in view above it add up to, without a header row.
+    above: f32,
+    wraps: bool,
+}
+
+impl Tall {
+    fn at(&self, row: u32) -> Option<&TallRow> {
+        let i = self.rows.binary_search_by_key(&row, |r| r.row).ok()?;
+        Some(&self.rows[i])
+    }
+
+    /// How much the rows above one add.
+    fn above(&self, row: u32) -> f32 {
+        let i = self.rows.partition_point(|r| r.row < row);
+        i.checked_sub(1).map_or(0.0, |i| {
+            let last = &self.rows[i];
+            last.above + last.more
+        })
+    }
+}
+
+/// Text as lines that fit in a width, broken between words where there are any.
+fn lines(s: &str, room: f32, bold: bool, size: f32) -> Vec<String> {
+    let wide = |s: &str| sized_width(s, bold, size);
+    let mut out = Vec::new();
+    for part in s.lines() {
+        let mut line = String::new();
+        for word in part.split(' ') {
+            let next = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if wide(&next) <= room {
+                line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            for c in word.chars() {
+                line.push(c);
+                if wide(&line) > room && line.chars().count() > 1 {
+                    line.pop();
+                    out.push(std::mem::replace(&mut line, c.to_string()));
+                }
+            }
+        }
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+/// The lines a cell's text takes, when its column lets it take several.
+fn wrapped(app: &App, p: Pos) -> Option<Vec<String>> {
+    let sheet = app.sheet();
+    let data = u32::from(sheet.header)..sheet.data().1;
+    if !sheet.look.wraps(p.col) || !data.contains(&p.row) || sheet.is_hidden(p.col) {
+        return None;
+    }
+    let Value::Text(s) = app.calc.value(p) else {
+        return None;
+    };
+    let style = sheet.style(p);
+    let bold = style.bold || app.calc.top.wear(p).bold;
+    let size = style.size.map_or(13.0, f32::from);
+    Some(lines(&s, sheet.width(p.col) - 2.0 * PAD, bold, size))
+}
+
+/// Measures the rows again, after a change to what cells hold or how wide columns are.
+pub fn measure(app: &mut App) {
+    let sheet = app.sheet();
+    let mut found: std::collections::BTreeMap<u32, (f32, bool)> = (app.calc.top.tall.iter())
+        .map(|(row, h)| (*row, (*h, false)))
+        .collect();
+    let end = sheet.data().1;
+    for col in (sheet.look.columns.iter())
+        .filter(|(_, k)| k.wrap)
+        .map(|(c, _)| *c)
+    {
+        for row in first_row(sheet)..end {
+            let p = Pos::new(col, row);
+            if sheet.cell(p).is_none() {
+                continue;
+            }
+            let count = wrapped(app, p).map_or(1, |l| l.len());
+            if count > 1 {
+                let e = found.entry(row).or_default();
+                *e = (e.0.max((count - 1) as f32 * LINE_H), true);
+            }
+        }
+    }
+    let (first, mut above) = (first_row(sheet), 0.0);
+    let rows = (found.into_iter())
+        .filter(|(row, _)| !app.calc.hidden().contains(*row))
+        .map(|(row, (more, wraps))| {
+            let at = TallRow {
+                row,
+                more,
+                above,
+                wraps,
+            };
+            if row >= first {
+                above += more;
+            }
+            at
+        })
+        .collect();
+    app.tall = std::rc::Rc::new(Tall { rows });
+}
+
 /// How high a row is: more than usual with large text in it.
 fn row_height(app: &App, row: u32) -> f32 {
-    ROW_H + app.calc.top.tall.get(&row).copied().unwrap_or(0.0)
+    ROW_H + app.tall.at(row).map_or(0.0, |r| r.more)
+}
+
+/// How high a cell's own line is: in a row that grew for a long text, what is beside that text
+/// stays level with its first line.
+fn line_height(app: &App, row: u32) -> f32 {
+    match app.tall.at(row) {
+        Some(r) if r.wraps => ROW_H,
+        Some(r) => ROW_H + r.more,
+        None => ROW_H,
+    }
 }
 
 /// Where a row starts in the scrolling part.
 fn row_y(app: &App, row: u32) -> f32 {
-    let more: f32 = (app.calc.top.tall)
-        .range(first_row(app.sheet())..row)
-        .filter(|(r, _)| !app.calc.hidden().contains(**r))
-        .map(|(_, h)| h)
-        .sum();
-    place(app, row) as f32 * ROW_H + more
+    place(app, row) as f32 * ROW_H + app.tall.above(row)
 }
 
 /// How much of what is above the table is in view, and how far the rows have scrolled.
@@ -111,19 +244,19 @@ fn place(app: &App, row: u32) -> u32 {
 fn row_at(app: &App, y: f32) -> u32 {
     let sheet = app.sheet();
     let first = first_row(sheet);
+    let tall = &app.tall.rows;
+    let start = |r: &TallRow| place(app, r.row) as f32 * ROW_H + r.above;
+    let i = tall.partition_point(|r| r.row < first || start(r) <= y);
     let mut past = 0.0;
-    for (r, more) in app.calc.top.tall.range(first..) {
-        if app.calc.hidden().contains(*r) {
-            continue;
+    if let Some(r) = i
+        .checked_sub(1)
+        .map(|i| &tall[i])
+        .filter(|r| r.row >= first)
+    {
+        if y < start(r) + ROW_H + r.more {
+            return r.row;
         }
-        let at = place(app, *r) as f32 * ROW_H + past;
-        if y < at {
-            break;
-        }
-        if y < at + ROW_H + more {
-            return *r;
-        }
-        past += more;
+        past = r.above + r.more;
     }
     let place = ((y - past) / ROW_H).floor().max(0.0) as u32 + first;
     app.calc.hidden().row(place).min(sheet.rows() - 1)
@@ -165,6 +298,92 @@ pub fn size(app: &App) -> [f32; 2] {
         (GUTTER + col_x(sheet, sheet.cols())).max(least),
         top::height(app) + strip_height(app) + body_height(app),
     ]
+}
+
+/// Text in a picture: where its first letter stands, on its line.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+}
+
+/// Where the parts of a picture are, for cutting it into pages.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Layout {
+    pub scale: f32,
+    pub size: [f32; 2],
+    /// How high the title, cards and charts are, and then the headings with the letters.
+    pub above: f32,
+    pub strip: f32,
+    /// Where each row starts and ends.
+    pub rows: Vec<[f32; 2]>,
+    pub words: Vec<Word>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn layout(app: &App) -> Layout {
+    let sheet = app.sheet();
+    let (above, strip) = (top::height(app), strip_height(app));
+    let mut out = Layout {
+        scale: 1.0,
+        size: size(app),
+        above,
+        strip,
+        rows: Vec::new(),
+        words: top::words(app),
+    };
+    let first = first_row(sheet);
+    let shown = (0..sheet.rows()).filter(|r| *r < first || !app.calc.hidden().contains(*r));
+    for row in shown {
+        let y = if row < first {
+            above + HEAD_H
+        } else {
+            above + strip + row_y(app, row)
+        };
+        if row >= first {
+            out.rows.push([y, y + row_height(app, row)]);
+        }
+        for col in (0..sheet.cols()).filter(|c| !sheet.is_hidden(*c)) {
+            let p = Pos::new(col, row);
+            let Some(found) = app.calc.values().get(&p) else {
+                continue;
+            };
+            let style = sheet.style(p);
+            let size = style.size.map_or(13.0, f32::from);
+            let look = sheet.look.columns.get(&col);
+            let shown = match (look.and_then(|k| k.title.clone()), app.is_link(p)) {
+                (Some(title), _) if sheet.header && row == 0 => title,
+                (_, true) => app.lead(p).map_or_else(String::new, |l| l.name),
+                _ => app.calc.display(sheet, p),
+            };
+            let right = match style.align {
+                Some(a) => a == HAlign::Right,
+                None if sheet.header && row == 0 => is_numeric(app, col),
+                None => matches!(found.value, Value::Num(_) | Value::Money(..)),
+            };
+            let several = wrapped(app, p).filter(|l| l.len() > 1);
+            for (i, text) in several
+                .unwrap_or_else(|| vec![shown])
+                .into_iter()
+                .enumerate()
+            {
+                let left = GUTTER + col_x(sheet, col);
+                let long = sized_width(&text, style.bold, size);
+                let x = if right {
+                    left + (sheet.width(col) - PAD - long).max(PAD)
+                } else {
+                    left + PAD
+                };
+                let y = y + line_height(app, row) / 2.0 + size * 0.36 + i as f32 * LINE_H;
+                out.words.push(Word { text, x, y, size });
+            }
+        }
+    }
+    out
 }
 
 /// The rows and columns that fall in the viewport.
@@ -460,6 +679,7 @@ fn resize(app: &mut App, d: &mut Drag, tx: &mut Tx, col: u32) {
         Phase::Move => {
             if let Some(Hold::Resize { from, .. }) = app.hold {
                 app.doc_mut().sheet.set_width(col, from + d.dx);
+                measure(app);
                 app.band = band(app);
                 tx.instant();
             }
@@ -649,6 +869,20 @@ fn layer(app: &App, t: &Theme, hair: f32, layer: Layer<'_>) -> Vec<El> {
                 }
             }
         }
+        if c < wide {
+            for row in (layer.rows.0..layer.rows.1).filter(|r| in_view(*r)) {
+                let p = Pos::new(c, row);
+                let wear = app.calc.top.wear(p);
+                if let Some(tint) = wear.fill {
+                    let face = if wear.solid {
+                        t.solid(tint).0
+                    } else {
+                        t.fill(tint)
+                    };
+                    out.push(fill(p, face));
+                }
+            }
+        }
         out.extend(drawn(app, t, layer, c, x, w));
         for p in app.marked.range(rows.clone()).filter(|p| in_view(p.row)) {
             out.push(fill(*p, t.fill(Tint::Yellow)));
@@ -717,7 +951,7 @@ fn drawn(app: &App, t: &Theme, layer: Layer<'_>, col: u32, x: f32, w: f32) -> Ve
         let Some(n) = app.calc.value(Pos::new(col, row)).number() else {
             continue;
         };
-        let (y, h) = (layer.y(row), row_height(app, row));
+        let (y, mut h) = (layer.y(row), row_height(app, row));
         if k.show == Some(Show::Heat) {
             let part = if hi > lo { (n - lo) / (hi - lo) } else { 0.5 };
             let face = t.bg.mix(
@@ -731,6 +965,7 @@ fn drawn(app: &App, t: &Theme, layer: Layer<'_>, col: u32, x: f32, w: f32) -> Ve
         if most == 0.0 || n == 0.0 {
             continue;
         }
+        h = line_height(app, row);
         let long = (w - 6.0) * (n.abs() / most) as f32;
         let tint = if n < 0.0 { Tint::Red } else { tint };
         out.push(
@@ -752,7 +987,12 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
     // A file can't say how its headings look, so they look like headings.
     let heading = sheet.header && p.row == 0;
     let head = sheet.file.is_some() && heading;
-    style.bold |= head;
+    let wear = app.calc.top.wear(p);
+    style.bold |= head || wear.bold;
+    style.color = wear.color.or(style.color);
+    if wear.fill.is_some() {
+        (style.fill, style.solid) = (wear.fill, wear.solid);
+    }
     let dress = sheet.look.columns.get(&p.col);
     if let Some(title) = dress.and_then(|k| k.title.as_ref()).filter(|_| heading) {
         shown.clone_from(title);
@@ -765,7 +1005,12 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
         Value::Bool(_) | Value::Err(_) => HAlign::Center,
         _ => HAlign::Left,
     });
-    let need = width(&shown);
+    let several = wrapped(app, p).filter(|l| l.len() > 1);
+    let need = if several.is_some() {
+        0.0
+    } else {
+        width(&shown)
+    };
     let room = w - 2.0 * PAD;
     let (mut x, mut w) = (x, w);
     if let Value::Num(_) | Value::Money(..) = value {
@@ -816,7 +1061,12 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
             _ => t.text,
         },
     };
-    let high = row_height(app, p.row);
+    let high = line_height(app, p.row);
+    if app.is_link(p)
+        && let Some(lead) = app.lead(p)
+    {
+        return link(t, p, lead, [x, y, w, high]);
+    }
     if let (Some(k), Value::Text(s)) = (dress, value)
         && k.show == Some(Show::Badges)
         && !heading
@@ -843,21 +1093,69 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
             )
             .inert();
     }
+    let side = match align {
+        HAlign::Left => Align::Start,
+        HAlign::Center => Align::Center,
+        HAlign::Right => Align::End,
+    };
+    let face = cell_font(style.bold, style.italic, style.size);
+    if let Some(lines) = several {
+        let block = el()
+            .key(p.to_string())
+            .label(shown)
+            .absolute(x, y)
+            .size(w, row_height(app, p.row));
+        let pad = (ROW_H - LINE_H) / 2.0;
+        return block
+            .children(lines.into_iter().enumerate().map(|(i, line)| {
+                text(line)
+                    .font(face)
+                    .color(ink)
+                    .align(side)
+                    .align_y(Align::Center)
+                    .absolute(PAD, pad + i as f32 * LINE_H)
+                    .size(w - 2.0 * PAD, LINE_H)
+            }))
+            .inert();
+    }
     let e = text(shown)
         .key(p.to_string())
-        .font(cell_font(style.bold, style.italic, style.size))
+        .font(face)
         .color(ink)
-        .align(match align {
-            HAlign::Left => Align::Start,
-            HAlign::Center => Align::Center,
-            HAlign::Right => Align::End,
-        })
+        .align(side)
         .align_y(Align::Center)
         .truncate_fade()
         .absolute(x, y)
         .size(w, high)
         .px(PAD);
     e.inert()
+}
+
+/// A cell that opens what it names.
+fn link(t: &Theme, p: Pos, lead: Lead, [x, y, w, h]: [f32; 4]) -> El {
+    let ink = t.ink(Tint::Accent);
+    let long = sized_width(&lead.name, false, 13.0) + 20.0;
+    let to = lead.to;
+    row()
+        .key(p.to_string())
+        .role("link")
+        .label(lead.name.clone())
+        .absolute(x + PAD, y + 3.0)
+        .size(long.min(w - 2.0 * PAD), h - 7.0)
+        .gap(3.0)
+        .items_center()
+        .radius(t.r(4.0))
+        .cursor(Cursor::Pointer)
+        .hover(t.hover)
+        .child(
+            text(lead.name)
+                .font(cell_font(false, false, None))
+                .color(ink)
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(icon(&icons::GO, 12.0).color(ink))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.follow(&to, tx))
 }
 
 /// Whether a file's column holds numbers, which its heading then lines up with.
@@ -985,6 +1283,9 @@ fn marks(app: &App, t: &Theme, layer: Layer<'_>) -> Vec<El> {
                 .radius(t.r(2.0)),
         );
     }
+    if r.is_single() {
+        out.extend(hint(app, t, layer, sel.active));
+    }
     let whole = r.max.row + 1 == app.sheet().rows() || r.max.col + 1 == app.sheet().cols();
     if !whole && meets(layer, Rect::cell(r.max)) {
         let (x, y) = (col_x(app.sheet(), r.max.col + 1), layer.y(r.max.row + 1));
@@ -1006,6 +1307,52 @@ fn marks(app: &App, t: &Theme, layer: Layer<'_>) -> Vec<El> {
         );
     }
     out
+}
+
+/// What the selected cell offers beside its text: a list to pick from, or the way to the table
+/// its number comes from.
+fn hint(app: &App, t: &Theme, layer: Layer<'_>, p: Pos) -> Option<El> {
+    let sheet = app.sheet();
+    let picks = app.can_pick(p);
+    let lead = if picks || app.is_link(p) {
+        None
+    } else {
+        app.lead(p)
+    };
+    let right = col_x(sheet, p.col) + sheet.width(p.col);
+    let y = layer.y(p.row) + (line_height(app, p.row) - 18.0) / 2.0;
+    let button = |key: &'static str, label: String, glyph, x: f32| {
+        el().key(key)
+            .role("button")
+            .label(label.clone())
+            .help(label)
+            .absolute(x, y)
+            .size(18.0, 18.0)
+            .center()
+            .radius(t.r(4.0))
+            .fill(t.bg.mix(t.accent, 0.14))
+            .hover(t.hover)
+            .cursor(Cursor::Pointer)
+            .child(icon(glyph, 13.0).color(t.accent))
+    };
+    if picks {
+        return Some(
+            button(
+                "pick",
+                "Pick from a list".into(),
+                &icons::CHEVRON,
+                right - 21.0,
+            )
+            .on_press(|s: &mut App, tx: &mut Tx| s.begin_edit(Place::Cell, None, tx)),
+        );
+    }
+    let lead = lead?;
+    // Outside the cell, whose own number it would cover.
+    let label = format!("Go to {}", lead.name);
+    Some(
+        button("follow", label, &icons::GO, right + 5.0)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.follow(&lead.to, tx)),
+    )
 }
 
 fn clamp(app: &App, r: Rect) -> Rect {
@@ -1030,7 +1377,7 @@ fn editor(app: &App, t: &Theme, layer: Layer<'_>, p: Pos, place: Place) -> El {
             .truncate_fade()
             .align_y(Align::Center)
             .absolute(x, y)
-            .size(w, row_height(app, p.row))
+            .size(w, line_height(app, p.row))
             .px(PAD)
             .inert();
     }
@@ -1041,7 +1388,7 @@ fn editor(app: &App, t: &Theme, layer: Layer<'_>, p: Pos, place: Place) -> El {
     let w = want.min(edge - x).max(w);
     el().key("editor")
         .absolute(x - 1.0, y - 1.0)
-        .size(w + 2.0, row_height(app, p.row) + 2.0)
+        .size(w + 2.0, line_height(app, p.row) + 2.0)
         .fill(t.bg)
         .border(2.0, t.accent)
         .radius(t.r(4.0))
@@ -1191,6 +1538,8 @@ pub fn view(app: &App, t: &Theme, kit: &Kit, hair: f32) -> El {
             .key(format!("row-{r}"))
             .label(format!("Row {}", r + 1))
             .absolute(0.0, y)
+            // Level with the first line of a long text.
+            .pb(row_height(app, r) - line_height(app, r))
             .size(GUTTER, row_height(app, r))
     });
     let mut gutter = el()

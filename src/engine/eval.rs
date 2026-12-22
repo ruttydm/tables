@@ -20,6 +20,16 @@ pub struct Computed {
     pub format: Format,
 }
 
+impl Computed {
+    /// The format a formula takes over from this cell. A currency goes with the value itself.
+    pub fn passes_on(&self) -> Format {
+        match self.value {
+            Value::Num(_) if self.format != Format::Currency => self.format,
+            _ => Format::Auto,
+        }
+    }
+}
+
 pub type Values = BTreeMap<Pos, Computed>;
 
 /// A block of values a formula works out, row by row.
@@ -181,6 +191,7 @@ impl Names {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Env<'a> {
     pub values: &'a Values,
     /// One past the last row and column holding anything, bounding `A:A`.
@@ -391,7 +402,8 @@ impl Env<'_> {
         })
     }
 
-    fn far(&self, f: &Far) -> Res<Arg> {
+    /// Another table, and which of its cells a formula means.
+    fn far_cells(&self, f: &Far) -> Res<(Rc<Book>, Rect)> {
         let books = self.world.books.as_ref().ok_or(ErrorKind::Ref)?;
         let book = books.open(&f.book, self.world.path.as_ref())?;
         let rect = match &f.cells {
@@ -400,6 +412,11 @@ impl Env<'_> {
                 .rect(name, false, Pos::new(u32::MAX, u32::MAX))
                 .ok_or(ErrorKind::Name)?,
         };
+        Ok((book, rect))
+    }
+
+    fn far(&self, f: &Far) -> Res<Arg> {
+        let (book, rect) = self.far_cells(f)?;
         let (cols, rows) = book.calc.extent(&book.sheet);
         if rect.is_single() {
             return Ok(Arg::Val(book.calc.value(rect.min)));
@@ -467,6 +484,13 @@ impl Env<'_> {
         let or = |a: Format, b: Format| if a == Auto { b } else { a };
         match e {
             Expr::Ref(r) => self.range_format(r.rect()),
+            Expr::Far(f) => self.far_cells(f).map_or(Auto, |(book, r)| {
+                (r.min.row..=r.max.row)
+                    .take(8)
+                    .map(|row| book.calc.passes_on(Pos::new(r.min.col, row)))
+                    .find(|f| *f != Auto)
+                    .unwrap_or(Auto)
+            }),
             Expr::Column { name, this } => self
                 .names
                 .rect(name, *this, self.at)
@@ -570,8 +594,7 @@ impl Env<'_> {
         self.filled(r)
             .take(8)
             .filter_map(|(p, _)| self.values.get(&p))
-            .filter(|c| matches!(c.value, Value::Num(_)) && c.format != Format::Currency)
-            .map(|c| c.format)
+            .map(Computed::passes_on)
             .find(|f| *f != Format::Auto)
             .unwrap_or_default()
     }

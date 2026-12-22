@@ -96,12 +96,27 @@ impl App {
         if tx.text_focused() || self.editing.is_some() {
             return false;
         }
+        if ev.key == Key::Down && ev.mods.alt && self.can_pick(self.sel().active) {
+            self.begin_edit(Place::Cell, None, tx);
+            return true;
+        }
+        if ev.key == Key::Enter
+            && (cmd || ev.mods.ctrl)
+            && let Some(lead) = self.lead(self.sel().active)
+        {
+            self.follow(&lead.to, tx);
+            return true;
+        }
         if let Some(step) = grid::arrow(&ev.key) {
             if cmd {
                 self.jump(step, shift, tx);
             } else {
                 self.go(step, shift, tx);
             }
+            return true;
+        }
+        if let (Key::PageDown | Key::PageUp, true) = (&ev.key, cmd || ev.mods.ctrl) {
+            self.go_beside(ev.key == Key::PageUp, tx);
             return true;
         }
         let page = ((self.viewport[3] - grid::HEAD_H) / grid::ROW_H).max(2.0) as i32 - 1;
@@ -255,7 +270,16 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             "export" => self.export(tx),
             #[cfg(not(target_arch = "wasm32"))]
+            "export-xlsx" => self.export_as("xlsx", tx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "export-pdf" => self.export_as("pdf", tx),
+            #[cfg(not(target_arch = "wasm32"))]
             "folder" => self.pick_place(id, tx),
+            "follow" => {
+                if let Some(lead) = self.lead(self.sel().active) {
+                    self.follow(&lead.to, tx);
+                }
+            }
             "duplicate" => {
                 let id = self.doc().id.clone();
                 self.duplicate_doc(&id, tx);
@@ -669,18 +693,66 @@ impl App {
         });
     }
 
+    /// Asks where a copy of the table should go.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_as(&self, title: &str, ending: &str) -> rune::FileDialogOptions {
+        let name = match self.doc().title.as_str() {
+            "" => "Untitled",
+            t => t
+                .rsplit_once('.')
+                .filter(|_| self.doc().is_file())
+                .map_or(t, |(s, _)| s),
+        };
+        rune::FileDialogOptions {
+            title: title.into(),
+            file_name: Some(format!("{}.{ending}", name.replace(['/', ':'], "-"))),
+            ..Default::default()
+        }
+    }
+
+    /// Has the command line make a workbook or PDF, beside the window as it can take a moment.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_as(&mut self, ending: &'static str, tx: &mut Tx) {
+        self.save();
+        let doc = self.doc();
+        let table = match &doc.file {
+            Some(f) => f.path.clone().into_os_string(),
+            None => format!("@{}", doc.id).into(),
+        };
+        let title = if ending == "pdf" {
+            "Export PDF"
+        } else {
+            "Export Excel"
+        };
+        let options = self.save_as(title, ending);
+        tx.save_file(options, move |s: &mut Self, picked, _| {
+            let Ok(Some(path)) = picked else { return };
+            let path = match path.extension() {
+                Some(e) if e.eq_ignore_ascii_case(ending) => path,
+                _ => path.with_added_extension(ending),
+            };
+            let handle = s.handle.clone();
+            let mut make = std::process::Command::new(match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(e) => return s.trouble = Some(format!("Couldn’t export: {e}")),
+            });
+            make.arg("export").arg("-o").arg(path).arg("--").arg(&table);
+            std::thread::spawn(move || {
+                let wrong = match make.output() {
+                    Ok(o) if o.status.success() => return,
+                    Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                    Err(e) => e.to_string(),
+                };
+                if let Some(h) = handle {
+                    h.update(move |app, _| app.trouble = Some(format!("Couldn’t export: {wrong}")));
+                }
+            });
+        });
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn export(&mut self, tx: &mut Tx) {
-        let name = if self.doc().title.is_empty() {
-            "Untitled"
-        } else {
-            &self.doc().title
-        };
-        let options = rune::FileDialogOptions {
-            title: "Export CSV".into(),
-            file_name: Some(format!("{}.csv", name.replace(['/', ':'], "-"))),
-            ..Default::default()
-        };
+        let options = self.save_as("Export CSV", "csv");
         let csv = self.csv();
         tx.save_file(options, move |_: &mut Self, picked, tx| {
             if let Ok(Some(path)) = picked
@@ -754,8 +826,16 @@ pub fn cell_menu(app: &App) -> PopupMenu {
     } else {
         format!("Hide {} Columns", r.cols())
     };
+    let mut m = PopupMenu::new();
+    if r.is_single()
+        && let Some(lead) = app.lead(app.sel().active)
+    {
+        m = m
+            .item(PopupItem::new("follow", format!("Go to {}", lead.name)))
+            .separator();
+    }
     let m = add(
-        PopupMenu::new(),
+        m,
         &[
             ("cut", "Cut"),
             ("copy", "Copy"),
@@ -985,7 +1065,13 @@ pub fn more_menu(app: &App) -> PopupMenu {
         .separator()
         .item(PopupItem::new("open", "Open File…"))
         .item(PopupItem::new("import", "Import a Copy…"))
-        .item(PopupItem::new("export", "Export CSV…"));
+        .submenu(
+            "Export",
+            PopupMenu::new()
+                .item(PopupItem::new("export-xlsx", "Excel…"))
+                .item(PopupItem::new("export-pdf", "PDF…"))
+                .item(PopupItem::new("export", "CSV…")),
+        );
     let m = m
         .item(PopupItem::new("copy-csv", "Copy Table as CSV"))
         .separator();

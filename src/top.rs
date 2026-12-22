@@ -1,11 +1,17 @@
 //! What a table can have above its cells: a title, figures on cards, and charts. A view file or
 //! a command puts it there; it scrolls away with the rows.
 
-use rune::{Align, Color, El, VectorScene, VectorShape, canvas_vector, el, icon, row, text};
+use rune::{
+    Align, Color, Cursor, El, Side, Tx, VectorScene, VectorShape, canvas_vector, el, icon, row,
+    text,
+};
 
 use crate::app::App;
-use crate::engine::look::{Card, Chart, ChartKind, Figure, Plot};
-use crate::engine::{Format, Tint, Value, value};
+use crate::engine::locale::{self, Dates};
+use crate::engine::look::{Card, Chart, ChartKind, Figure, Plot, Shown};
+use crate::engine::{Format, Tint, Value, date, value};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::grid;
 use crate::theme::{Theme, font, icons, sized_width};
 
 const EDGE: f32 = 18.0;
@@ -121,13 +127,26 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
     let accent = look.accent.unwrap_or(Tint::Accent);
     let mut y = EDGE + title + note + GAP;
     let spots = cards(app);
-    for (i, (c, (value, note))) in look.cards.iter().zip(&app.calc.top.cards).enumerate() {
+    for (i, (c, shown)) in look.cards.iter().zip(&app.calc.top.cards).enumerate() {
         let [cx, cy] = spots.at(i);
-        out = out.child(
-            card(t, c, value, note, spots.w, spots.h)
-                .key(format!("card-{i}"))
-                .absolute(EDGE + cx, y + cy),
-        );
+        let mut face = card(t, c, shown, spots.w, spots.h)
+            .key(format!("card-{i}"))
+            .absolute(EDGE + cx, y + cy);
+        if let Some(lead) = app.lead_to(&c.link) {
+            let to = lead.to;
+            face = face
+                .role("button")
+                .cursor(Cursor::Pointer)
+                .hover(t.hover)
+                .help(format!("Go to {}", lead.name))
+                .child(
+                    icon(&icons::GO, 14.0)
+                        .color(t.muted)
+                        .absolute(spots.w - 24.0, 10.0),
+                )
+                .on_press(move |s: &mut App, tx: &mut Tx| s.follow(&to, tx));
+        }
+        out = out.child(face);
     }
     y += figures;
     let spots = charts(app);
@@ -140,6 +159,36 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
         );
     }
     Some(out)
+}
+
+/// The words up there and where they are, for a page that is searched as text.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn words(app: &App) -> Vec<grid::Word> {
+    let look = &app.sheet().look;
+    let [title, note, ..] = parts(app);
+    let mut out = Vec::new();
+    let mut add = |text: String, x: f32, y: f32, size: f32| {
+        if !text.is_empty() {
+            out.push(grid::Word { text, x, y, size });
+        }
+    };
+    if title > 0.0 {
+        add(look.title.clone(), EDGE, EDGE + 19.0, 20.0);
+    }
+    if note > 0.0 {
+        add(look.note.clone(), EDGE, EDGE + title + 14.0, 13.0);
+    }
+    let spots = cards(app);
+    for (i, (c, shown)) in look.cards.iter().zip(&app.calc.top.cards).enumerate() {
+        let [x, y] = spots.at(i);
+        let (x, y) = (EDGE + x + IN, EDGE + title + note + GAP + y);
+        let value = shown.value.shown(c.decimals, c.percent);
+        let size = fitting(&value, 21.0, spots.w - 2.0 * IN);
+        add(c.label.clone(), x, y + 22.0, 12.0);
+        add(value, x, y + 49.0, size);
+        add(shown.note.shown(None, false), x, y + 69.0, 11.5);
+    }
+    out
 }
 
 fn frame(t: &Theme, w: f32, h: f32) -> El {
@@ -159,9 +208,11 @@ fn fitting(s: &str, most: f32, w: f32) -> f32 {
     }
 }
 
-fn card(t: &Theme, c: &Card, value: &Figure, note: &Figure, w: f32, h: f32) -> El {
+fn card(t: &Theme, c: &Card, all: &Shown, w: f32, h: f32) -> El {
+    let Shown { value, note, sign } = all;
     let shown = value.shown(c.decimals, c.percent);
-    let ink = match (&value.value, c.color) {
+    let tint = c.tint(*sign);
+    let ink = match (&value.value, tint) {
         (Value::Err(_), _) => t.danger,
         (_, Some(tint)) => t.ink(tint),
         _ => t.text,
@@ -191,14 +242,53 @@ fn card(t: &Theme, c: &Card, value: &Figure, note: &Figure, w: f32, h: f32) -> E
     if !note.is_empty() {
         out = out.child(line(note, 11.5, 400.0, t.muted, 57.0, 16.0));
     }
-    if let Some(tint) = c.color {
+    // A card leaves out cents that are there.
+    if value.value.number().is_some() {
+        let whole = exact(&value.value, value.format);
+        if !c.percent && whole != shown {
+            out = tip(out, &c.label, [whole]);
+        }
+    }
+    if let Some(tint) = tint {
         out = out.fill(t.bg.mix(t.fill(tint), 0.6));
     }
     out
 }
 
+/// Says what is under the pointer, at once: a name, and a line for each value.
+fn tip(e: El, name: &str, lines: impl IntoIterator<Item = String>) -> El {
+    let mut lines = lines.into_iter();
+    let e = if name.trim().is_empty() {
+        e.help(lines.next().unwrap_or_default())
+    } else {
+        e.help(name)
+    };
+    lines
+        .fold(e, |e, line| e.help_row(line))
+        .help_delay(0.0)
+        .help_side(Side::Top)
+}
+
+/// A number with nothing left out.
+fn exact(v: &Value, format: Format) -> String {
+    let format = match format {
+        Format::Auto if v.currency().is_some() => Format::Currency,
+        Format::Auto => Format::Number,
+        f => f,
+    };
+    value::display(v, format, None)
+}
+
+/// A chart's number with nothing left out.
+fn full(n: f64, like: &Figure) -> String {
+    exact(&Value::amount(n, like.value.currency()), like.format)
+}
+
 /// A number short enough for the side of a chart.
 fn short(n: f64, like: &Figure) -> String {
+    if matches!(like.format, Format::Date | Format::DateTime) {
+        return value::display(&Value::Num(n), Format::Date, None);
+    }
     let (scale, unit) = match n.abs() {
         a if like.format == Format::Percent || a < 10_000.0 => (1.0, ""),
         a if a < 1_000_000.0 => (1e3, "k"),
@@ -227,7 +317,7 @@ fn apart(a: Color, b: Color) -> bool {
 }
 
 /// Colours for things side by side, the table's own first and none that looks like it.
-fn cycle(t: &Theme, accent: Tint, i: usize) -> Tint {
+pub fn cycle(t: &Theme, accent: Tint, i: usize) -> Tint {
     const REST: [Tint; 8] = [
         Tint::Blue,
         Tint::Orange,
@@ -283,7 +373,10 @@ fn chart(t: &Theme, c: &Chart, plot: &Plot, accent: Tint, w: f32) -> El {
         }
     }
     out = out.child(head);
-    let empty = plot.values.iter().all(|v| v.iter().all(|n| *n == 0.0));
+    let empty = plot
+        .values
+        .iter()
+        .all(|v| v.iter().all(|n| *n == 0.0 || n.is_nan()));
     let below = plot.values.iter().flatten().any(|n| *n < 0.0);
     let trouble = match &plot.error {
         Some(e) => Some(e.clone()),
@@ -306,9 +399,8 @@ fn chart(t: &Theme, c: &Chart, plot: &Plot, accent: Tint, w: f32) -> El {
         None => body.children(match c.kind {
             ChartKind::Bars => bars(t, plot, size, &c.colors, accent),
             ChartKind::Donut => donut(t, plot, size, &tint),
-            ChartKind::Columns | ChartKind::Line => {
-                upright(t, plot, size, c.kind == ChartKind::Line, &tint)
-            }
+            ChartKind::Columns | ChartKind::Line => upright(t, c, plot, size, &tint),
+            ChartKind::Scatter => scatter(t, c, plot, size, &tint),
         }),
     })
 }
@@ -386,6 +478,12 @@ fn bars(t: &Theme, plot: &Plot, [w, h]: [f32; 2], colors: &[Tint], accent: Tint)
             Align::Start,
         );
         out.push(number.color(t.text));
+        let over = el().key(format!("bar-{i}")).absolute(0.0, y).size(w, step);
+        out.push(tip(
+            over.radius(t.r(4.0)).hover(t.hover),
+            name,
+            [full(*n, like)],
+        ));
     }
     if shown < all.len() {
         let more = format!("and {} more", all.len() - shown);
@@ -416,15 +514,51 @@ fn steps(lo: f64, hi: f64, n: f64) -> Vec<f64> {
     (first..=last).map(|i| i as f64 * step).collect()
 }
 
+/// Round days between two dates, at most `room` of them, each with a short name.
+fn moments(lo: f64, hi: f64, room: usize) -> Vec<(f64, String)> {
+    let named = |days: Vec<f64>, pat: &str| -> Vec<(f64, String)> {
+        let name = |n: f64| date::pattern(n, pat).unwrap_or_default();
+        days.into_iter().map(|n| (n, name(n))).collect()
+    };
+    let (Some((y0, m0, _)), Some((y1, m1, _))) = (date::civil(lo), date::civil(hi)) else {
+        return Vec::new();
+    };
+    let first = |month: i64| date::serial(month.div_euclid(12), month.rem_euclid(12) + 1, 1);
+    let (from, to) = (y0 * 12 + m0 - 1, y1 * 12 + m1 - 1);
+    let inside = |n: &f64| (lo.floor()..=hi).contains(n);
+    if hi - lo < 62.0 {
+        let pat = match locale::current().dates {
+            Dates::MonthFirst | Dates::SlashesMonthFirst => "mmm d",
+            _ => "d mmm",
+        };
+        for step in [1, 2, 7, 14, 28] {
+            let last = (hi - lo.floor()) as i64 / step;
+            if last < room as i64 {
+                let days = (0..=last).map(|i| lo.floor() + (i * step) as f64);
+                return named(days.collect(), pat);
+            }
+        }
+    }
+    for step in [1, 2, 3, 6, 12, 24, 60, 120, 240, 600] {
+        let months = from.div_euclid(step)..=to.div_euclid(step);
+        let days: Vec<f64> = months.map(|i| first(i * step)).filter(inside).collect();
+        if days.len() <= room {
+            return named(days, if step < 12 { "mmm yy" } else { "yyyy" });
+        }
+    }
+    Vec::new()
+}
+
 /// Standing bars, or lines.
 fn upright(
     t: &Theme,
+    c: &Chart,
     plot: &Plot,
     [w, h]: [f32; 2],
-    lines: bool,
     tint: &dyn Fn(usize) -> Tint,
 ) -> Vec<El> {
     const FOOT: f32 = 20.0;
+    let lines = c.kind == ChartKind::Line;
     let count = plot
         .labels
         .len()
@@ -469,6 +603,7 @@ fn upright(
         let mut scene = VectorScene::new(w, h);
         for (k, values) in plot.values.iter().enumerate() {
             let points: Vec<[f32; 2]> = (values.iter().take(count).enumerate())
+                .filter(|(_, n)| n.is_finite())
                 .map(|(i, n)| [middle(i), y(*n)])
                 .collect();
             let path = path(&points);
@@ -514,27 +649,192 @@ fn upright(
             }
         }
     }
-    // As many names as there is room for.
-    let widest = (plot.labels.iter())
-        .map(|l| sized_width(l, false, 11.0))
+    // As many names as there is room for; along time, on round days.
+    let along = far.filter(|_| lines).map(|(a, b)| {
+        let room = ((w - side) / 64.0) as usize;
+        let place = |n: f64| side + 6.0 + ((n - a) / (b - a)) as f32 * (w - side - 14.0);
+        (moments(*a, *b, room).into_iter())
+            .map(|(n, name)| (place(n), name))
+            .collect::<Vec<_>>()
+    });
+    let names = along.unwrap_or_else(|| {
+        let names = plot.labels.iter().take(count).enumerate();
+        names.map(|(i, l)| (middle(i), l.clone())).collect()
+    });
+    let widest = (names.iter())
+        .map(|(_, l)| sized_width(l, false, 11.0))
         .fold(0.0, f32::max)
         .min(110.0)
         + 10.0;
     let mut free = 0.0;
-    for (i, name) in plot.labels.iter().take(count).enumerate() {
-        let x = (middle(i) - widest / 2.0).clamp(0.0, w - widest);
+    for (at, name) in names {
+        let x = (at - widest / 2.0).clamp(0.0, w - widest);
         if x >= free {
             free = x + widest;
-            out.push(label(
-                t,
-                name.clone(),
-                x,
-                tall + 3.0,
-                widest,
-                16.0,
-                Align::Center,
-            ));
+            let y = tall + 3.0;
+            out.push(label(t, name, x, y, widest, 16.0, Align::Center));
         }
+    }
+    // Every place says its numbers, as far as the pointer can tell them apart.
+    let every = count.div_ceil(((w - side) / 3.0) as usize).max(1);
+    let spots: Vec<usize> = (0..count).step_by(every).collect();
+    for (k, i) in spots.iter().copied().enumerate() {
+        let at = middle(i);
+        let from = match k.checked_sub(1) {
+            Some(k) => f32::midpoint(middle(spots[k]), at),
+            None => side,
+        };
+        let to = spots
+            .get(k + 1)
+            .map_or(w, |n| f32::midpoint(at, middle(*n)));
+        let mut over = el()
+            .key(format!("at-{i}"))
+            .absolute(from, 0.0)
+            .size((to - from).max(1.0), tall)
+            .hover_group();
+        if lines {
+            let rule = el().absolute(at - from, 0.0).size(1.0, tall).fill(t.edge);
+            over = over.child(rule.group_opacity(0.0, 1.0));
+            for (k, values) in plot.values.iter().enumerate() {
+                let Some(n) = values.get(i).filter(|n| n.is_finite()) else {
+                    continue;
+                };
+                over = over.child(
+                    el().absolute(at - from - 3.5, y(*n) - 3.5)
+                        .size(7.0, 7.0)
+                        .radius(3.5)
+                        .fill(t.mark(tint(k)))
+                        .group_opacity(0.0, 1.0),
+                );
+            }
+        } else {
+            over = over.radius(t.r(4.0)).hover(t.hover);
+        }
+        let many = plot.values.len() > 1;
+        let all = plot.values.iter().enumerate().filter_map(|(k, values)| {
+            let n = values.get(i).filter(|n| n.is_finite())?;
+            let n = full(*n, plot.like.get(k).unwrap_or(&like));
+            Some(if many {
+                format!("{}: {n}", series(c, k))
+            } else {
+                n
+            })
+        });
+        out.push(tip(over, &plot.labels[i], all));
+    }
+    out
+}
+
+/// What one of a chart's values is called.
+fn series(c: &Chart, k: usize) -> &str {
+    c.names.get(k).or(c.values.get(k)).map_or("", |s| s)
+}
+
+/// A dot for each row, to see how one number goes with another.
+fn scatter(
+    t: &Theme,
+    c: &Chart,
+    plot: &Plot,
+    [w, h]: [f32; 2],
+    tint: &dyn Fn(usize) -> Tint,
+) -> Vec<El> {
+    /// The most dots that say what they are.
+    const MOST: usize = 600;
+    const R: f32 = 4.5;
+    let ([xs, ys], [like_x, like_y]) = (&plot.values[..], &plot.like[..]) else {
+        return Vec::new();
+    };
+    let dots: Vec<(usize, f64, f64)> = (xs.iter().zip(ys).enumerate())
+        .map(|(i, (x, y))| (i, *x, *y))
+        .filter(|(_, x, y)| x.is_finite() && y.is_finite())
+        .collect();
+    let ticks = |all: &mut dyn Iterator<Item = f64>, n: f64| {
+        let (lo, hi) = all.fold((f64::MAX, f64::MIN), |(lo, hi), n| (lo.min(n), hi.max(n)));
+        // A single value still needs an axis.
+        let room = if lo < hi { 0.0 } else { lo.abs() * 0.1 + 1.0 };
+        steps(lo - room, hi + room, n)
+    };
+    if dots.is_empty() {
+        return Vec::new();
+    }
+    let across = ticks(&mut dots.iter().map(|d| d.1), 5.0);
+    let up = ticks(&mut dots.iter().map(|d| d.2), 4.0);
+    // The names of the two axes: one over the numbers on the left, one under those below.
+    let (head, foot) = (16.0, 34.0);
+    let tall = h - foot;
+    let side = (up.iter())
+        .map(|n| sized_width(&short(*n, like_y), false, 11.0))
+        .fold(0.0, f32::max)
+        + 10.0;
+    let right = w - 16.0;
+    let part = |n: f64, all: &[f64]| {
+        let (lo, hi) = (all[0], all[all.len() - 1]);
+        ((n - lo) / (hi - lo)) as f32
+    };
+    let x = |n: f64| side + part(n, &across) * (right - side);
+    let y = |n: f64| tall - part(n, &up) * (tall - head - 4.0);
+    let mut out = Vec::new();
+    for n in &up {
+        out.push(
+            el().absolute(side, y(*n))
+                .size(right - side, 1.0)
+                .fill(t.line),
+        );
+        let s = short(*n, like_y);
+        out.push(label(t, s, 0.0, y(*n) - 8.0, side - 8.0, 16.0, Align::End));
+    }
+    let wide = (across.iter())
+        .map(|n| sized_width(&short(*n, like_x), false, 11.0))
+        .fold(0.0, f32::max)
+        + 8.0;
+    let mut free = f32::MIN;
+    for n in &across {
+        out.push(
+            el().absolute(x(*n), head + 4.0)
+                .size(1.0, tall - head - 4.0)
+                .fill(t.line),
+        );
+        let left = (x(*n) - wide / 2.0).min(w - wide);
+        if left >= free {
+            free = left + wide;
+            let s = short(*n, like_x);
+            out.push(label(t, s, left, tall + 3.0, wide, 16.0, Align::Center));
+        }
+    }
+    let (name_x, name_y) = (series(c, 0), series(c, 1));
+    out.push(label(t, name_y.into(), 0.0, -2.0, w, 14.0, Align::Start));
+    out.push(label(
+        t,
+        name_x.into(),
+        side,
+        h - 15.0,
+        right - side,
+        15.0,
+        Align::End,
+    ));
+    let ink = t.mark(tint(0));
+    let mut scene = VectorScene::new(w, h);
+    for (_, a, b) in &dots {
+        scene = scene.shape(
+            VectorShape::circle([x(*a), y(*b)], R)
+                .fill_color(ink.alpha(0.72))
+                .stroke_color(t.header, 1.0),
+        );
+    }
+    out.push(canvas_vector(&scene, 0.0).absolute(0.0, 0.0).size(w, h));
+    for (i, a, b) in dots.into_iter().take(MOST) {
+        let over = el()
+            .key(format!("dot-{i}"))
+            .absolute(x(a) - R - 2.0, y(b) - R - 2.0)
+            .size(2.0 * R + 4.0, 2.0 * R + 4.0)
+            .radius(R + 2.0)
+            .hover(ink.alpha(0.5));
+        let name = plot.labels.get(i).map_or("", |s| s);
+        let lines = [
+            format!("{name_x}: {}", full(a, like_x)),
+            format!("{name_y}: {}", full(b, like_y)),
+        ];
+        out.push(tip(over, name, lines));
     }
     out
 }
@@ -633,17 +933,79 @@ fn donut(t: &Theme, plot: &Plot, [w, h]: [f32; 2], tint: &dyn Fn(usize) -> Tint)
             Align::End,
         ));
         out.push(label(t, share, w - 34.0, y, 34.0, step, Align::End));
+        let over = el()
+            .key(format!("part-{i}"))
+            .absolute(x - 5.0, y)
+            .size(w - x + 5.0, step);
+        out.push(tip(
+            over.radius(t.r(4.0)).hover(t.hover),
+            &parts[i].0,
+            [full(*n, like)],
+        ));
+    }
+    // The ring itself speaks too, in strips that each lie in one part of it.
+    const STRIP: f32 = 6.0;
+    let part = |px: f32, py: f32| {
+        let (dx, dy) = (px - cx, py - cy);
+        let far = dx.hypot(dy);
+        if far < hole || far > r {
+            return None;
+        }
+        let turn = f64::from(dx.atan2(-dy)) / std::f64::consts::TAU;
+        let mut left = turn.rem_euclid(1.0) * total;
+        parts.iter().position(|(_, n)| {
+            left -= n;
+            left <= 0.0
+        })
+    };
+    for line in 0..(h / STRIP) as usize {
+        let y = line as f32 * STRIP;
+        let mut from: Option<(usize, f32)> = None;
+        let mut px = cx - r;
+        while px <= cx + r + 3.0 {
+            let now = part(px + 1.5, y + STRIP / 2.0);
+            if from.map(|f| f.0) != now {
+                if let Some((i, start)) = from {
+                    let (name, n) = &parts[i];
+                    let over = el()
+                        .key(format!("ring-{line}-{start}"))
+                        .absolute(start, y)
+                        .size(px - start, STRIP);
+                    out.push(tip(over, name, [full(*n, like)]).help_anchor(format!("part-{i}")));
+                }
+                from = now.map(|i| (i, px));
+            }
+            px += 3.0;
+        }
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::steps;
+    use super::date::parse;
+    use super::{moments, steps};
 
     #[test]
     fn steps_are_round_and_cover_everything() {
         assert_eq!(steps(0.0, 20035.0, 4.0), [0.0, 10000.0, 20000.0, 30000.0]);
         assert_eq!(steps(-3.0, 7.0, 4.0), [-5.0, -2.5, 0.0, 2.5, 5.0, 7.5]);
+    }
+
+    #[test]
+    fn time_is_marked_on_round_days_with_room_between() {
+        let names = |a: &str, b: &str, room: usize| -> Vec<String> {
+            let days = moments(parse(a).unwrap(), parse(b).unwrap(), room);
+            days.into_iter().map(|(_, name)| name).collect()
+        };
+        let year = names("2026-01-28", "2026-12-22", 6);
+        assert_eq!(year, ["Mar 26", "May 26", "Jul 26", "Sep 26", "Nov 26"]);
+        assert_eq!(names("2026-12-22", "2026-12-23", 9), ["Dec 22", "Dec 23"]);
+        let weeks = names("2026-12-01", "2026-12-30", 6);
+        assert_eq!(weeks, ["Dec 1", "Dec 8", "Dec 15", "Dec 22", "Dec 29"]);
+        assert_eq!(
+            names("2019-05-01", "2026-12-30", 4),
+            ["2020", "2022", "2024", "2026"]
+        );
     }
 }

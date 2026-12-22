@@ -53,11 +53,22 @@ tables invoices.csv     # a file
 ```
 
 - **Files and tables side by side.** The sidebar lists the files you opened next to the tables you keep in the app.
+- **Folders for what goes together.** Drag files into a folder and fold it away. They stay where they are on disk.
 - **It follows the file.** When a script, an editor or an agent changes the file, the window shows it straight away.
 - **Columns that make sense by themselves.** Tables recognises dates, amounts and currencies, fits each column to what's in it, and keeps the headings in view.
 - **Freeze, hide, filter, sort and find.** Right-click a heading for a column's options, and press <kbd>Ctrl</kbd> <kbd>F</kbd> to find.
+- **Lists to pick from.** A status column can offer its own words: press <kbd>Alt</kbd> <kbd>↓</kbd> or the arrow in the cell.
+- **Straight to the source.** When a cell or card reads another file, <kbd>Ctrl</kbd> <kbd>Enter</kbd> or a click opens it.
 - **Totals as you select**, one for each currency and one for all of them together.
 - **Undo for everything**, including what an agent did.
+
+<img src="assets/folders.png" width="920" alt="Tables with two folders in the sidebar. The open file, Vans for sale, has cards, a chart of price against distance, wrapped notes, and a list open to pick a verdict from.">
+
+<kbd>Ctrl</kbd> <kbd>PgUp</kbd> and <kbd>Ctrl</kbd> <kbd>PgDn</kbd> go to the previous and next table. Folders of a project are kept in its `.tables.toml`, so they come along with Git. You can make them from the terminal too:
+
+```bash
+tables folder add 'New van' vans.csv trips.csv
+```
 
 ### It wears your theme
 
@@ -115,7 +126,10 @@ Everything works on the file itself. No window has to be open.
 | `tables calc` | Work out a formula with the columns by name |
 | `tables set`, `add`, `delete`, `sort` | Change the data |
 | `tables column` | Add a worked out column, or change how one looks |
-| `tables look`, `card`, `chart`, `style` | [Dress a table](#looks) |
+| `tables look`, `card`, `chart`, `rule`, `style` | [Dress a table](#looks) |
+| `tables folder` | Group files in the app's sidebar |
+| `tables snapshot` | Keep today's figures, [for a chart over time](#over-time) |
+| `tables export` | [Write Excel, PDF or CSV](#for-others) |
 | `tables check` | Look for mistakes in a file or a whole folder |
 | `tables diff` | See what changed, cell by cell |
 | `tables render` | Draw a table as a picture |
@@ -186,18 +200,41 @@ tables card invoices.csv 'Still open' '=SUMIFS(in_eur,status,"sent")' --color or
 tables chart invoices.csv 'By status' --kind donut --labels '=UNIQUE(status)' --values '=SUMIFS(in_eur,status,UNIQUE(status))'
 tables column invoices.csv status --title Status --badges paid=green,sent=blue
 tables column invoices.csv in_eur --title 'In euros' --show bars
+tables rule invoices.csv --on status --when '= late' --row --fill red
 tables style invoices.csv A+2:H+2 --bold --fill accent --line above
 ```
 
 | | |
 | --- | --- |
-| Charts | `bars`, `columns`, `line`, `donut` |
-| In a column (`--show`) | `bars`, `heat`, `signs` (green and red numbers), `badges` |
+| Charts | `bars`, `columns`, `line`, `donut`, `scatter`. Point at one for its exact numbers |
+| In a column (`--show`) | `bars`, `heat`, `signs` (green and red numbers), `badges`, `links` (names of files to open) |
+| Also in a column | `--wrap` for long text, `--choices open,paid,late` for a list to pick from |
+| Colours by value | `tables rule` for cells and rows, `--signs` for a card |
 | Colours | `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, and `accent` for your theme's own |
 
 Cards and charts take formulas, so they follow the data. `B+2` is the second row under the data, and `{B+2}` is that cell in a formula: both stay right when rows are added. Colours come from your theme, light or dark.
 
 It is all kept in the `.view.toml` file described under [Formulas](#formulas), and the CSV stays as it was.
+
+### Over time
+
+A table says how things are now. `snapshot` writes the figures on its cards to a file beside it, one row for each day, and a chart can read them from there:
+
+```bash
+tables snapshot money.csv
+tables chart money.csv 'Over time' --kind line --labels "='money.history.csv'!date" --values "='money.history.csv'![Net worth]"
+```
+
+It only does so when you run it. Put it in a timer, or in a script that updates the table.
+
+### For others
+
+```bash
+tables export invoices.csv -o invoices.xlsx
+tables export invoices.csv -o open.pdf --where status=sent
+```
+
+The workbook has real numbers, dates and currencies, the colours, and the cards and charts on a sheet of their own. Formulas that Excel knows stay formulas, and the others go in as their results. The PDF is on A4, with the headings on every page. In the app, both are under **Export** in the <kbd>⋯</kbd> menu.
 
 ## Agents
 
@@ -270,6 +307,10 @@ A project can have a `.tables.toml` in its top folder, so everyone who works on 
 ```toml
 currency = "EUR"           # what totals are converted to
 rates = "data/rates.csv"   # exchange rates to use before the downloaded ones
+
+[[folder]]                 # a folder in the app's sidebar
+name = "New van"
+sheets = ["vans.csv", "trips.csv"]
 ```
 
 ## Development

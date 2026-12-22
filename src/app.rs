@@ -83,6 +83,10 @@ pub struct App {
     pub viewport: [f32; 4],
     /// The rows and columns currently drawn.
     pub band: Band,
+    /// The rows that are higher than usual.
+    pub tall: Rc<grid::Tall>,
+    /// Named groups in the list of tables.
+    pub folders: crate::folders::Folders,
     pub prefs: Prefs,
     /// The desktop's theme, where the window follows one.
     pub desktop: Option<crate::palette::Palette>,
@@ -103,6 +107,9 @@ pub struct App {
     pub refit: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub link: crate::sync::Link,
+    /// The way back to the window for work done beside it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub handle: Option<rune::AppHandle<App>>,
     #[cfg(unix)]
     pub connect: crate::connect::Connect,
     /// When unsaved edits are due to be written, on the window's clock.
@@ -189,6 +196,8 @@ impl App {
             scroll: Rc::default(),
             viewport: [0.0, 0.0, 900.0, 700.0],
             band: Band::default(),
+            tall: Rc::default(),
+            folders: crate::folders::Folders::load(&prefs),
             prefs,
             desktop: None,
             marked: Rc::default(),
@@ -201,6 +210,8 @@ impl App {
             refit: false,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            handle: None,
             #[cfg(unix)]
             connect: Default::default(),
             save_at: None,
@@ -212,6 +223,7 @@ impl App {
             }
             store::save_ids(&mut app.prefs, &app.docs);
         }
+        app.load_folders();
         #[cfg(not(target_arch = "wasm32"))]
         app.load_link();
         app.show(0);
@@ -248,6 +260,7 @@ impl App {
         self.scroll.set([0.0, 0.0]);
         self.recalc();
         self.band = grid::band(self);
+        self.unfold_shown();
     }
 
     pub fn recalc(&mut self) {
@@ -263,6 +276,7 @@ impl App {
             }
             self.watch_shown();
         }
+        grid::measure(self);
         if let Some(f) = &mut self.find {
             f.stale();
         }
@@ -464,6 +478,7 @@ impl App {
         let was_open = i == self.open;
         let doc = self.docs.remove(i);
         store::remove(&mut self.prefs, &doc.id);
+        self.load_folders();
         if self.docs.is_empty() {
             self.docs.push(Doc::new(
                 now_ms().to_string(),
@@ -561,6 +576,8 @@ impl App {
         self.docs.iter().filter(move |d| {
             q.is_empty()
                 || d.title.to_lowercase().contains(&q)
+                || (d.is_file() && self.label_of(d).to_lowercase().contains(&q))
+                || (self.folders.of(&d.id)).is_some_and(|g| g.name.to_lowercase().contains(&q))
                 || d.sheet
                     .cells()
                     .values()

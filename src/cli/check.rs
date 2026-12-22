@@ -8,8 +8,9 @@ use serde_json::{Value as Json, json};
 use super::Done;
 use super::args::Args;
 use super::look::{number, print_json};
-use super::source::Source;
+use super::source::{From, Source};
 use super::text::{self, count};
+use crate::engine::look::Show;
 use crate::engine::money;
 use crate::engine::schema::Money;
 use crate::engine::value::ErrorKind;
@@ -181,6 +182,8 @@ fn look(s: &Source, tolerance: f64, out: &mut Findings) {
     headings(s, out);
     formulas(s, out);
     values(s, out);
+    choices(s, out);
+    links(s, out);
     currencies(s, out);
     conversions(s, tolerance, out);
     for w in project::load_rates(&s.settings.rates).1 {
@@ -275,6 +278,61 @@ fn values(s: &Source, out: &mut Findings) {
                 p,
                 format!("{input:?} isn’t {what}, unlike the rest of the column."),
             );
+        }
+    }
+}
+
+/// Values that aren't in the list their column is picked from.
+fn choices(s: &Source, out: &mut Findings) {
+    for (c, k) in &s.sheet.look.columns {
+        if k.choices.is_empty() {
+            continue;
+        }
+        for r in s.data_rows() {
+            let p = Pos::new(*c, r);
+            let input = s.sheet.input(p);
+            let known = k.choices.iter().any(|o| o == input);
+            if known || input.trim().is_empty() || input.starts_with('=') {
+                continue;
+            }
+            let text = format!("{input:?} isn’t one of {}.", k.choices.join(", "));
+            out.add(Level::Warning, "not one of the choices", p, text);
+        }
+    }
+}
+
+/// Files that cards and columns lead to, and that aren't there.
+fn links(s: &Source, out: &mut Findings) {
+    let From::File(table) = &s.from else { return };
+    let dir = table.path.parent().unwrap_or(Path::new("/"));
+    let gone = |name: &str| {
+        let name = name.trim();
+        let page = name.starts_with("https://") || name.starts_with("http://");
+        !name.is_empty()
+            && !page
+            && !dir.join(name).is_file()
+            && !dir.join(format!("{name}.csv")).is_file()
+    };
+    for c in &s.sheet.look.cards {
+        if gone(&c.link) {
+            let text = format!(
+                "The card {:?} links to {}, which isn’t there.",
+                c.label, c.link
+            );
+            out.add(Level::Warning, "links", None, text);
+        }
+    }
+    for (c, k) in &s.sheet.look.columns {
+        if k.show != Some(Show::Links) {
+            continue;
+        }
+        for r in s.data_rows() {
+            let p = Pos::new(*c, r);
+            if let Value::Text(name) = s.calc.value(p)
+                && gone(&name)
+            {
+                out.add(Level::Warning, "links", p, format!("{name} isn’t there."));
+            }
         }
     }
 }

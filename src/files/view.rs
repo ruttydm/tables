@@ -11,7 +11,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::filter::Filter;
-use crate::engine::look::{Card, Chart, ColumnLook, Look, Show};
+use crate::engine::look::{Card, Chart, ColumnLook, Look, Reach, Rule, Show, Wear, is_formula};
 use crate::engine::parse::{references, shift_input};
 use crate::engine::refs::{Corner, MAX_COLS, MAX_ROWS, col_index};
 use crate::engine::schema::{Column, Money};
@@ -56,6 +56,30 @@ pub struct View {
     pub formulas: BTreeMap<String, Kept>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub style: Vec<StyleView>,
+    /// Looks that follow what cells hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rule: Vec<RuleView>,
+}
+
+/// Colours for the cells that pass a test, such as a loss in red for as long as it is one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuleView {
+    /// A column's heading, or cells such as `B2:B9` and `D+8`.
+    pub on: String,
+    /// `< 0`, `= late`, or a formula such as `=[@due]<TODAY()`.
+    pub when: String,
+    /// Dresses the whole row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub row: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Tint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<Tint>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub solid: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
 }
 
 /// A formula, and what the file said when it was saved. If that has changed since, the file wins.
@@ -101,6 +125,12 @@ pub struct ColumnView {
     pub color: Option<Tint>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub badges: BTreeMap<String, Tint>,
+    /// Long text goes on under itself, and the row grows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
+    /// What there is to pick from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 /// A column's format, by the name a person would write.
@@ -198,6 +228,15 @@ fn place(name: &str, rows: u32) -> Option<Pos> {
     (col < MAX_COLS && row < MAX_ROWS).then(|| Pos::new(col, row))
 }
 
+/// A block as [`area`] reads it.
+fn block(r: Rect, rows: u32) -> String {
+    if r.is_single() {
+        name(r.min, rows)
+    } else {
+        format!("{}:{}", name(r.min, rows), name(r.max, rows))
+    }
+}
+
 fn area(range: &str, rows: u32) -> Option<Rect> {
     let (a, b) = range.split_once(':').unwrap_or((range, range));
     Some(Rect::new(place(a, rows)?, place(b, rows)?))
@@ -252,6 +291,7 @@ impl View {
             cards: self.card.clone(),
             charts: self.chart.clone(),
             columns: BTreeMap::new(),
+            rules: Vec::new(),
         };
         look.formulas(|f| *f = land(f, rows));
         let mut names = headings(sheet);
@@ -314,6 +354,8 @@ impl View {
                 show: c.show,
                 color: c.color,
                 badges: c.badges.clone(),
+                wrap: c.wrap.unwrap_or(false),
+                choices: c.choices.clone(),
             };
             let from = c.currency_from.as_ref().and_then(|n| names.get(n).copied());
             let columns = Rc::make_mut(&mut sheet.columns);
@@ -333,6 +375,32 @@ impl View {
             }
         }
         look.tidy();
+        look.rules = (self.rule.iter())
+            .filter_map(|r| {
+                let col = names.get(&r.on).copied();
+                // `$J` where there's no heading.
+                let col = col.or_else(|| col_index(r.on.strip_prefix('$')?));
+                let on = match col {
+                    Some(c) => Reach::Column(c),
+                    None => Reach::Cells(area(&r.on, rows)?),
+                };
+                Some(Rule {
+                    on,
+                    when: if is_formula(&r.when) {
+                        land(&r.when, rows)
+                    } else {
+                        r.when.clone()
+                    },
+                    row: r.row,
+                    wear: Wear {
+                        color: r.color,
+                        fill: r.fill,
+                        solid: r.solid,
+                        bold: r.bold,
+                    },
+                })
+            })
+            .collect();
         sheet.look = Rc::new(look);
         for (under, cells) in &self.below {
             let Some(n) = under.parse::<u32>().ok().filter(|n| *n > 0) else {
@@ -425,6 +493,8 @@ impl View {
                 show: dress.show,
                 color: dress.color,
                 badges: dress.badges,
+                wrap: dress.wrap.then_some(true),
+                choices: dress.choices,
                 at: (name.is_none() || !in_order).then(|| col_name(col)),
                 name,
                 decimals: column.decimals,
@@ -479,6 +549,20 @@ impl View {
             }
         }
         out.style = styles(sheet, end);
+        out.rule = (look.rules.into_iter())
+            .map(|r| RuleView {
+                on: match r.on {
+                    Reach::Column(c) => heading(c).unwrap_or_else(|| format!("${}", col_name(c))),
+                    Reach::Cells(a) => block(a, end.1),
+                },
+                when: r.when,
+                row: r.row,
+                color: r.wear.color,
+                fill: r.wear.fill,
+                solid: r.wear.solid,
+                bold: r.wear.bold,
+            })
+            .collect();
         out
     }
 }
@@ -621,11 +705,7 @@ fn styles(sheet: &Sheet, end: (u32, u32)) -> Vec<StyleView> {
     blocks
         .into_iter()
         .map(|(r, style)| StyleView {
-            range: if r.is_single() {
-                name(r.min, end.1)
-            } else {
-                format!("{}:{}", name(r.min, end.1), name(r.max, end.1))
-            },
+            range: block(r, end.1),
             style,
         })
         .collect()

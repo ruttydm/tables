@@ -29,6 +29,8 @@ pub struct Editing {
     point: (Pos, Pos),
     /// The highlighted completion.
     pub pick: usize,
+    /// The arrow keys chose it.
+    picked: bool,
 }
 
 impl Place {
@@ -52,6 +54,10 @@ impl App {
             Some(t) => t.to_string(),
             None => value::untyped(self.sheet().input(pos), &locale::current()),
         };
+        // A list opens on what the cell holds.
+        let pick = (self.sheet().look.choices(pos.col).iter())
+            .position(|c| *c == text)
+            .unwrap_or(0);
         let end = text.len();
         self.input = TextEdit::new(text);
         self.input.set_caret(end);
@@ -62,7 +68,8 @@ impl App {
             fresh: typed.is_some(),
             pointed: None,
             point: (pos, pos),
-            pick: 0,
+            pick,
+            picked: false,
         });
         grid::reveal(self, pos, tx);
         tx.focus(place.key(), false);
@@ -125,6 +132,48 @@ impl App {
         e.pointed = Some((start, text));
         e.point = (a, b);
         tx.focus(e.place.key(), false);
+    }
+
+    /// Whether a cell's column has a list to pick from.
+    pub fn can_pick(&self, p: Pos) -> bool {
+        let sheet = self.sheet();
+        let end = sheet.data().1;
+        // The row after the last is where the next one is written.
+        let near = p.row < end || (p.row == end && end >= sheet.used().1);
+        !sheet.look.choices(p.col).is_empty() && p.row >= u32::from(sheet.header) && near
+    }
+
+    /// Whether the text being edited is still what the cell held.
+    fn is_untouched(&self, pos: Pos) -> bool {
+        self.input.text == value::untyped(self.sheet().input(pos), &locale::current())
+    }
+
+    /// What the cell being edited can be given: the whole list, or once something is typed the
+    /// parts of it that match.
+    pub fn picks(&self) -> Vec<&str> {
+        let Some(e) = self.editing.as_ref().filter(|e| self.can_pick(e.pos)) else {
+            return Vec::new();
+        };
+        let all = self.sheet().look.choices(e.pos.col);
+        let text = self.input.text.trim().to_lowercase();
+        if text.starts_with('=') {
+            return Vec::new();
+        }
+        let mut out: Vec<&str> = all.iter().map(String::as_str).collect();
+        if !text.is_empty() && !self.is_untouched(e.pos) {
+            out.retain(|c| c.to_lowercase().contains(&text));
+            out.sort_by_key(|c| {
+                let c = c.to_lowercase();
+                (c != text, !c.starts_with(&text))
+            });
+        }
+        out
+    }
+
+    /// Gives the cell being edited one of its list.
+    pub fn pick(&mut self, choice: &str, tx: &mut Tx) {
+        self.input = TextEdit::new(value::untyped(choice, &locale::current()));
+        self.commit(tx);
     }
 
     /// Function names starting with the word at the caret.
@@ -192,6 +241,9 @@ impl App {
     pub fn edit_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let options = self.completions();
         let can_point = self.can_point();
+        if self.pick_key(ev, tx) {
+            return true;
+        }
         let Some(e) = &mut self.editing else {
             return false;
         };
@@ -235,9 +287,43 @@ impl App {
                 }
             }
             _ => {
-                e.pick = 0;
+                (e.pick, e.picked) = (0, false);
                 return false;
             }
+        }
+        true
+    }
+
+    /// Keys while there is a list to pick from.
+    fn pick_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let picks = self.picks();
+        let count = picks.len();
+        let Some(e) = self.editing.as_ref().filter(|_| count > 0) else {
+            return false;
+        };
+        let at = e.pick.min(count - 1);
+        let to = match &ev.key {
+            Key::Down => (at + 1) % count,
+            Key::Up => (at + count - 1) % count,
+            Key::Enter | Key::Tab => {
+                // An empty cell stays empty unless something was chosen for it.
+                let typed = !self.input.text.trim().is_empty() && !self.is_untouched(e.pos);
+                if e.picked || typed {
+                    let choice = picks[at].to_string();
+                    self.input = TextEdit::new(value::untyped(&choice, &locale::current()));
+                }
+                self.commit(tx);
+                if ev.key == Key::Tab {
+                    self.next_col(ev.mods.shift, tx);
+                } else {
+                    self.next_row(ev.mods.shift, tx);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        if let Some(e) = &mut self.editing {
+            (e.pick, e.picked) = (to, true);
         }
         true
     }

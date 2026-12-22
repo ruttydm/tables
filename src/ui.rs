@@ -2,10 +2,11 @@
 //! over them.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use rune::{
-    Align, Color, Cx, El, Icon, Key, LocalTime, PointerPress, PopupItem, PopupMenu, ScrollSpec,
-    Side, Spring, Tx, col, el, icon, row, text, text_input,
+    Align, Color, Cx, El, Icon, Key, LocalTime, PayloadHover, PointerPress, PopupItem, PopupMenu,
+    ScrollSpec, Side, Spring, Tx, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 
@@ -14,6 +15,7 @@ use crate::app::{App, Popover, now_ms, now_serial};
 use crate::edit::Place;
 use crate::engine::locale::Dates;
 use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, locale, value};
+use crate::folders::{Dragged, Group, NAME};
 use crate::grid;
 use crate::store::Doc;
 use crate::swipe;
@@ -218,12 +220,27 @@ fn sidebar(app: &App, t: &Theme, kit: &Kit, hair: f32, lights: f32) -> El {
         );
     }
 
-    let open = &app.doc().id;
     let today = today();
-    let rows: Vec<El> = app
-        .listed()
-        .map(|d| entry(app, t, d, d.id == *open, today))
-        .collect();
+    let rows: Vec<El> = if query.trim().is_empty() {
+        let mut rows: Vec<El> = (app.folders.all.iter())
+            .map(|g| folder(app, t, g, today))
+            .collect();
+        let loose = app.docs.iter().filter(|d| app.folders.of(&d.id).is_none());
+        let loose: Vec<El> = loose.map(|d| entry(app, t, d, false, today)).collect();
+        if rows.is_empty() {
+            loose
+        } else {
+            // Dropping a table here takes it out of its folder.
+            let rest = col().key("loose").w_full().pt(6.0).gap(2.0).children(loose);
+            rows.push(target(app, t, rest, None));
+            rows
+        }
+    } else {
+        // What was looked for shows wherever it is.
+        app.listed()
+            .map(|d| entry(app, t, d, false, today))
+            .collect()
+    };
     let mut list = col()
         .key("list")
         .w_full()
@@ -343,26 +360,191 @@ fn storage(app: &App, t: &Theme) -> El {
     })
 }
 
-fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
-    let title = if open {
-        app.title.text.trim()
+/// Lets a table that is dragged here into a folder, or out of the one it's in.
+fn target(app: &App, t: &Theme, e: El, name: Option<&str>) -> El {
+    let key = name.unwrap_or_default().to_string();
+    let to = name.map(str::to_string);
+    let over = app.folders.over.as_ref() == Some(&key);
+    let e = e
+        .radius(t.r(8.0))
+        .on_payload_hover(move |s: &mut App, h: &PayloadHover, _: &mut Tx| {
+            if h.left() {
+                if s.folders.over.as_ref() == Some(&key) {
+                    s.folders.over = None;
+                }
+            } else {
+                s.folders.over = Some(key.clone());
+            }
+        })
+        .on_payload_drop_as(move |s: &mut App, d: &Dragged, _, _: &mut Tx| {
+            s.move_to(&d.0, to.as_deref());
+        });
+    if over {
+        e.fill(t.accent.alpha(0.12))
     } else {
-        d.title.as_str()
+        e
+    }
+}
+
+/// A folder in the list, with its tables under it while it's open.
+fn folder(app: &App, t: &Theme, g: &Group, today: f64) -> El {
+    let closed = app.folders.is_closed(&g.name);
+    let name: Rc<str> = g.name.as_str().into();
+    let (press, menu) = (name.clone(), name.clone());
+    let naming = app.folders.naming.as_ref().filter(|(n, _)| *n == g.name);
+    let title = match naming {
+        Some((_, text)) => text_input(text, font(13.0, 600.0))
+            .key(NAME)
+            .label("Folder name")
+            .single_line()
+            .color(t.text)
+            .caret(t.accent, t.accent.alpha(0.25))
+            .align_y(Align::Center)
+            .no_focus_ring()
+            .radius(t.r(4.0))
+            .fill(t.field)
+            .px(4.0)
+            .h(22.0)
+            .on_edit(|s: &mut App| {
+                let naming = s.folders.naming.get_or_insert_with(Default::default);
+                &mut naming.1
+            })
+            .on_input_key(|s: &mut App, ev, tx: &mut Tx| {
+                match ev.key {
+                    Key::Escape => s.named_folder(false),
+                    Key::Enter => s.named_folder(true),
+                    _ => return false,
+                }
+                tx.blur();
+                true
+            })
+            .on_focus_change(|s: &mut App, on, _: &mut Tx| {
+                if !on {
+                    s.named_folder(true);
+                }
+            }),
+        None => text(g.name.clone())
+            .font(font(13.0, 600.0))
+            .color(t.text)
+            .truncate(),
     };
-    let title = if title.is_empty() { "Untitled" } else { title };
+    let mut head = row()
+        .key("head")
+        .role("button")
+        .label(format!("{}, folder", g.name))
+        .focusable(true)
+        .w_full()
+        .h(28.0)
+        .px(6.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r(8.0))
+        .hover(t.hover)
+        .child(
+            icon(
+                if closed {
+                    &icons::AHEAD
+                } else {
+                    &icons::CHEVRON
+                },
+                13.0,
+            )
+            .color(t.muted),
+        )
+        .child(icon(&icons::FOLDER, 15.0).color(t.muted))
+        .child(title.grow(1.0).min_w(0.0));
+    if closed {
+        let count = text(g.docs.len().to_string()).font(font(12.0, 400.0));
+        head = head.child(count.color(t.muted).pr(4.0));
+    }
+    let head = head
+        .on_press(move |s: &mut App| s.fold(&press))
+        .on_secondary_press(move |_: &mut App, at: PointerPress, tx: &mut Tx| {
+            let items = PopupMenu::new()
+                .item(PopupItem::new("rename", "Rename"))
+                .separator()
+                .item(PopupItem::new("remove", "Remove Folder, Keep Its Tables"));
+            let name = menu.clone();
+            tx.popup_menu(items, at, move |s: &mut App, picked, tx| match picked {
+                Some("rename") => s.name_folder(&name, tx),
+                Some("remove") => s.remove_folder(&name),
+                _ => {}
+            });
+        });
+    let inside = (g.docs.iter())
+        .filter(|_| !closed)
+        .filter_map(|id| app.docs.iter().find(|d| d.id == *id))
+        .map(|d| entry(app, t, d, true, today));
+    let all = col()
+        .key(format!("folder-{}", g.name))
+        .w_full()
+        .gap(1.0)
+        .child(head)
+        .children(inside);
+    target(app, t, all, Some(&g.name))
+}
+
+/// Where a table in the list can go.
+fn entry_menu(app: &App, d: &Doc) -> PopupMenu {
+    let now = app.folders.of(&d.id).map(|g| g.name.as_str());
+    let others = (app.folders.all.iter())
+        .filter(|g| Some(g.name.as_str()) != now)
+        .map(|g| PopupItem::new(format!("to:{}", g.name), g.name.clone()));
+    let mut to = PopupMenu::new().items(others);
+    if app.folders.all.len() > usize::from(now.is_some()) {
+        to = to.separator();
+    }
+    let mut m = PopupMenu::new().submenu(
+        "Move to Folder",
+        to.item(PopupItem::new("new-folder", "New Folder")),
+    );
+    if now.is_some() {
+        m = m.item(PopupItem::new("take-out", "Take Out of Folder"));
+    }
+    m = m.separator();
+    if !d.is_file() {
+        return m
+            .item(PopupItem::new("duplicate", "Duplicate"))
+            .separator()
+            .item(PopupItem::new("delete", "Delete").destructive(true));
+    }
+    m = m.item(PopupItem::new("duplicate", "Copy into Tables"));
+    // A file in a folder is listed for as long as it's in there.
+    if now.is_none() {
+        m = m.separator().item(PopupItem::new("delete", "Close File"));
+    }
+    m
+}
+
+/// A table in the list. Under a folder it's a single line.
+fn entry(app: &App, t: &Theme, d: &Doc, inside: bool, today: f64) -> El {
+    let open = d.id == app.doc().id;
+    let title = app.label_of(d);
     let (id, menu_id) = (d.id.clone(), d.id.clone());
     let is_file = d.is_file();
-    let preview = preview(app, d, open);
-    let e = col()
+    let mut preview = preview(app, d, open);
+    #[cfg(not(target_arch = "wasm32"))]
+    let whole = d.file.as_ref().map(|f| crate::open::tilde(&f.path));
+    #[cfg(target_arch = "wasm32")]
+    let whole: Option<String> = None;
+    if is_file && title != d.title {
+        // Under a title, which file it is says more than where it is.
+        preview = d.title.clone();
+    }
+    if let Some(g) = app.folders.of(&d.id) {
+        preview = g.name.clone();
+    }
+    let shape = if inside { row() } else { col() };
+    let e = shape
         .key(format!("table-{}", d.id))
         .role("button")
         .label(format!("{title}, {preview}"))
         .focusable(true)
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(2.0)
         .radius(t.r(8.0))
+        .drag_payload(Dragged(d.id.clone()))
+        .drag_preview_label(title.clone())
+        .on_payload_drag_end(|s: &mut App, _, _: &mut Tx| s.folders.over = None)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if s.swipe.is_open(&id) {
                 s.swipe.close();
@@ -370,59 +552,77 @@ fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
                 s.select_doc(&id, tx);
             }
         })
-        .on_secondary_press(move |_: &mut App, at: PointerPress, tx: &mut Tx| {
+        .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| {
             let id = menu_id.clone();
-            let menu = if is_file {
-                PopupMenu::new()
-                    .item(PopupItem::new("duplicate", "Copy into Tables"))
-                    .separator()
-                    .item(PopupItem::new("delete", "Close File"))
-            } else {
-                PopupMenu::new()
-                    .item(PopupItem::new("duplicate", "Duplicate"))
-                    .separator()
-                    .item(PopupItem::new("delete", "Delete").destructive(true))
+            let Some(d) = s.docs.iter().find(|d| d.id == id) else {
+                return;
             };
+            let menu = entry_menu(s, d);
             tx.popup_menu(menu, at, move |s: &mut App, picked, tx| match picked {
                 Some("duplicate") => s.duplicate_doc(&id, tx),
                 Some("delete") => s.delete_doc(&id, tx),
-                _ => {}
+                Some("new-folder") => s.new_folder(&id, tx),
+                Some("take-out") => s.move_to(&id, None),
+                Some(to) => {
+                    if let Some(name) = to.strip_prefix("to:") {
+                        s.move_to(&id, Some(name));
+                    }
+                }
+                None => {}
             });
-        })
-        .child({
-            let ink = match &t.desktop {
-                Some(d) if open => d.accent_on(d.chosen()).color(),
-                _ => t.text,
-            };
-            let name = text(title).font(font(13.0, 600.0)).color(ink).truncate();
-            if is_file {
+        });
+    let e = match whole {
+        Some(path) => e.help(path),
+        None => e,
+    };
+    let ink = match &t.desktop {
+        Some(d) if open => d.accent_on(d.chosen()).color(),
+        _ => t.text,
+    };
+    let e = if inside {
+        e.h(28.0).pl(24.0).pr(10.0).items_center().child(
+            text(title)
+                .font(font(13.0, if open { 600.0 } else { 400.0 }))
+                .color(ink)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+    } else {
+        e.px(10.0)
+            .py(8.0)
+            .gap(2.0)
+            .child({
+                let name = text(title).font(font(13.0, 600.0)).color(ink).truncate();
+                if is_file {
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .items_center()
+                        .child(icon(&icons::TABLE, 14.0).color(ink.alpha(0.7)))
+                        .child(name.grow(1.0).min_w(0.0))
+                } else {
+                    name
+                }
+            })
+            .child(
                 row()
                     .w_full()
                     .gap(6.0)
-                    .items_center()
-                    .child(icon(&icons::TABLE, 14.0).color(ink.alpha(0.7)))
-                    .child(name.grow(1.0).min_w(0.0))
-            } else {
-                name
-            }
-        })
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    text(when(d.modified, today))
-                        .font(font(12.0, 400.0))
-                        .color(t.text),
-                )
-                .child(
-                    text(preview)
-                        .font(font(12.0, 400.0))
-                        .color(if open { t.secondary } else { t.muted })
-                        .truncate()
-                        .grow(1.0),
-                ),
-        );
+                    .child(
+                        text(when(d.modified, today))
+                            .font(font(12.0, 400.0))
+                            .color(t.text),
+                    )
+                    .child(
+                        text(preview)
+                            .font(font(12.0, 400.0))
+                            .color(if open { t.secondary } else { t.muted })
+                            .truncate()
+                            .grow(1.0),
+                    ),
+            )
+    };
     let e = if let Some(d) = t.desktop.filter(|_| open) {
         e.fill(d.chosen().color())
     } else if open {
@@ -430,6 +630,9 @@ fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
     } else {
         e.hover(t.hover)
     };
+    if inside {
+        return e;
+    }
     swipeable(app, t, d, e)
 }
 
@@ -1064,6 +1267,62 @@ fn find_bar(app: &App, t: &Theme, hair: f32) -> Option<El> {
     )
 }
 
+/// What the cell being edited can be given.
+fn choices(app: &App, t: &Theme, anchor: &str, picks: &[&str]) -> El {
+    const MOST: usize = 10;
+    let pick = app.editing.as_ref().map_or(0, |e| e.pick);
+    let pick = pick.min(picks.len() - 1);
+    let from = pick.saturating_sub(MOST - 1);
+    let col_of = app.editing.as_ref().map_or(0, |e| e.pos.col);
+    let badges = app.calc.top.badges.get(&col_of);
+    let rows = (picks.iter().enumerate())
+        .skip(from)
+        .take(MOST)
+        .map(|(i, c)| {
+            let on = i == pick;
+            let dot = badges.and_then(|b| b.get(&c.to_lowercase()));
+            let choice = c.to_string();
+            let e = row()
+                .key(format!("choice-{c}"))
+                .role("option")
+                .label(c.to_string())
+                .w_full()
+                .h(26.0)
+                .px(8.0)
+                .gap(8.0)
+                .items_center()
+                .radius(t.r(6.0))
+                .children(dot.map(|d| el().size(8.0, 8.0).radius(4.0).fill(t.mark(*d))))
+                .child(
+                    text(c.to_string())
+                        .font(font(13.0, 400.0))
+                        .color(if on { t.on_accent } else { t.text })
+                        .truncate(),
+                )
+                .on_press(move |s: &mut App, tx: &mut Tx| s.pick(&choice, tx));
+            if on {
+                e.fill(t.accent)
+            } else {
+                e.hover(t.hover)
+            }
+        });
+    let left = picks.len().saturating_sub(from + MOST);
+    let more = (left > 0).then(|| {
+        text(format!("and {left} more"))
+            .font(font(11.0, 400.0))
+            .color(t.muted)
+            .px(8.0)
+            .py(3.0)
+    });
+    panel(t)
+        .key("choices")
+        .role("listbox")
+        .label("Pick from a list")
+        .anchored(anchor, Side::Bottom, Align::Start, 4.0)
+        .instant_changes()
+        .child(col().w(180.0).padding(4.0).children(rows).children(more))
+}
+
 /// Function names that finish the word being typed, or the arguments of the one being filled in.
 fn assist(app: &App, t: &Theme) -> Option<El> {
     let place = app.editing.as_ref()?.place;
@@ -1072,6 +1331,10 @@ fn assist(app: &App, t: &Theme) -> Option<El> {
     } else {
         Place::Bar.key()
     };
+    let picks = app.picks();
+    if !picks.is_empty() {
+        return Some(choices(app, t, anchor, &picks));
+    }
     let options = app.completions();
     if options.is_empty() {
         let f = app.signature()?;

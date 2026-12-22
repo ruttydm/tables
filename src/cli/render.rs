@@ -15,8 +15,9 @@ use super::{Done, diff, look, table_word};
 use crate::app::App;
 use crate::engine::Pos;
 use crate::grid;
+use crate::grid::Layout;
 use crate::palette::Palette;
-use crate::store::Doc;
+use crate::store::{Doc, FileDoc};
 
 /// The widest and tallest a picture gets, which is as much as graphics cards take.
 const MOST: f32 = 16_000.0;
@@ -24,14 +25,14 @@ const MOST: f32 = 16_000.0;
 const READABLE: f32 = 2_400.0;
 
 /// Set for the process that draws.
-const DRAWS: &str = "TABLES_DRAWS";
+pub const DRAWS: &str = "TABLES_DRAWS";
 
 thread_local! {
     /// The window a picture is taken of. Rune asks for it once it has set up.
     static READY: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-enum Look {
+pub enum Look {
     Plain { dark: bool },
     Themed(Palette),
 }
@@ -105,10 +106,15 @@ pub fn run(a: &Args) -> Done {
     if std::env::var_os(DRAWS).is_some() {
         return draw(a);
     }
+    again("1")
+}
+
+/// Runs this same command once more, told which part it is to draw.
+pub fn again(part: &str) -> Done {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let out = std::process::Command::new(exe)
         .args(std::env::args_os().skip(1))
-        .env(DRAWS, "1")
+        .env(DRAWS, part)
         .stdout(std::process::Stdio::inherit())
         .output()
         .map_err(|e| format!("Couldn’t draw the table: {e}"))?;
@@ -120,10 +126,11 @@ pub fn run(a: &Args) -> Done {
     Ok(out.status.code().map_or(2, |c| c as u8))
 }
 
-fn draw(a: &Args) -> Done {
-    let mut s = Source::open(table_word(a)?)?;
+/// The columns and rows a picture has unless it's told otherwise: those in view in the app, and
+/// what is under the data.
+pub fn shown(s: &Source, a: &Args) -> Result<(Vec<u32>, Vec<u32>), String> {
     let whole = a.has("all");
-    let mut cols = look::chosen(&s, a)?;
+    let mut cols = look::chosen(s, a)?;
     if !whole && !a.has("cols") {
         cols.retain(|c| !s.sheet.is_hidden(*c));
     }
@@ -136,6 +143,12 @@ fn draw(a: &Args) -> Done {
     if !a.has("where") {
         rows.extend(end..s.calc.extent(&s.sheet).1);
     }
+    Ok((cols, rows))
+}
+
+fn draw(a: &Args) -> Done {
+    let s = Source::open(table_word(a)?)?;
+    let (mut cols, mut rows) = shown(&s, a)?;
     if let Some(word) = a.words.get(1) {
         let r = look::range(word)
             .ok_or_else(|| format!("{word:?} isn’t a range. Write one like B2:D9."))?;
@@ -167,6 +180,59 @@ fn draw(a: &Args) -> Done {
     }
 
     let look = look(a.get("theme"))?;
+    let asked: f32 = match a.get("scale") {
+        Some(s) => s
+            .parse()
+            .ok()
+            .filter(|s| (0.5..=4.0).contains(s))
+            .ok_or("--scale goes from 0.5 to 4.")?,
+        None => 2.0,
+    };
+    let out = match a.get("out") {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let dir = std::env::temp_dir().join("tables");
+            let stem = Path::new(&s_title(&s.from)).with_extension("png");
+            dir.join(stem)
+        }
+    };
+    let (columns, drawn_rows) = (cols.len(), rows.len());
+    let drawn = paint(s, &cols, &rows, marked, look, asked, &out)?;
+    let ([w, h], scale) = (drawn.size, drawn.scale);
+
+    text::out(&format!("{}\n", out.display()));
+    if !said.is_empty() {
+        text::note(&said);
+    }
+    let mut of = format!("{drawn_rows} of {}", count(all, "row"));
+    if drawn_rows == all {
+        of = count(all, "row");
+    }
+    text::note(&format!(
+        "{of}, {}, {} × {} pixels.",
+        count(columns, "column"),
+        (w.ceil() * scale) as u32,
+        (h.ceil() * scale) as u32,
+    ));
+    if w > READABLE {
+        text::note(
+            "It is wide enough that small text may be lost on whoever looks at it. Pick columns with --cols.",
+        );
+    }
+    Ok(0)
+}
+
+/// Draws some rows and columns of a table to a file, and says where everything in it is. A
+/// process can do this once.
+pub fn paint(
+    mut s: Source,
+    cols: &[u32],
+    rows: &[u32],
+    marked: BTreeSet<Pos>,
+    look: Look,
+    scale: f32,
+    out: &Path,
+) -> Result<Layout, String> {
     let themed = matches!(look, Look::Themed(_));
     let mut spec = crate::spec(|| READY.take().expect("made before the window"));
     spec.min_size = None;
@@ -190,12 +256,19 @@ fn draw(a: &Args) -> Done {
             .collect(),
     );
 
+    let path = match &s.from {
+        From::File(t) => Some(t.path.clone()),
+        From::App(..) => None,
+    };
     let mut app = App::with(Prefs::memory());
     app.docs = vec![Doc::new("picture".into(), s.title(), 0, s.sheet)];
     app.show(0);
     app.calc = s.calc;
     // The app has just measured without the files that formulas read.
     crate::open::fit(&mut app.docs[0].sheet, &app.calc);
+    grid::measure(&mut app);
+    // Links are to files beside it.
+    app.docs[0].file = path.map(|path| FileDoc { path, table: None });
     app.picture = true;
     app.marked = Rc::new(marked);
     match look {
@@ -208,17 +281,10 @@ fn draw(a: &Args) -> Done {
     let [w, h] = grid::size(&app);
     app.viewport = [0.0, 0.0, w, h];
     app.band = grid::band(&app);
+    let mut layout = grid::layout(&app);
     READY.set(Some(app));
 
-    let asked: f32 = match a.get("scale") {
-        Some(s) => s
-            .parse()
-            .ok()
-            .filter(|s| (0.5..=4.0).contains(s))
-            .ok_or("--scale goes from 0.5 to 4.")?,
-        None => 2.0,
-    };
-    let scale = asked.min(MOST / w).min(MOST / h);
+    let scale = scale.min(MOST / w).min(MOST / h);
     if scale < 0.5 {
         return Err(format!(
             "That is {} by {}, too much for one picture. Use --limit, --cols or a range.",
@@ -226,19 +292,11 @@ fn draw(a: &Args) -> Done {
             count(cols.len(), "column"),
         ));
     }
-    let out = match a.get("out") {
-        Some(p) => PathBuf::from(p),
-        None => {
-            let dir = std::env::temp_dir().join("tables");
-            let stem = Path::new(&s_title(&s.from)).with_extension("png");
-            dir.join(stem)
-        }
-    };
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     // One from before mustn't pass for this one.
-    std::fs::remove_file(&out).ok();
+    std::fs::remove_file(out).ok();
     let size = format!("{}x{}", w.ceil(), h.ceil());
     spec.size = (w.ceil(), h.ceil());
     crate::build_from(spec)
@@ -260,27 +318,8 @@ fn draw(a: &Args) -> Done {
     if !out.is_file() {
         return Err("Couldn’t draw the table: no picture came out.".into());
     }
-
-    text::out(&format!("{}\n", out.display()));
-    if !said.is_empty() {
-        text::note(&said);
-    }
-    let mut of = format!("{} of {}", shown.len(), count(all, "row"));
-    if shown.len() == all {
-        of = count(all, "row");
-    }
-    text::note(&format!(
-        "{of}, {}, {} × {} pixels.",
-        count(cols.len(), "column"),
-        (w.ceil() * scale) as u32,
-        (h.ceil() * scale) as u32,
-    ));
-    if w > READABLE {
-        text::note(
-            "It is wide enough that small text may be lost on whoever looks at it. Pick columns with --cols.",
-        );
-    }
-    Ok(0)
+    layout.scale = scale;
+    Ok(layout)
 }
 
 fn s_title(from: &From) -> String {

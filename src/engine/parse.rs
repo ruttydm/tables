@@ -537,6 +537,22 @@ pub fn shift_input(input: &str, dcol: i64, drow: i64) -> String {
     rewrite(input, |r| r.shifted(dcol, drow))
 }
 
+/// The other tables a formula reads, in the order it names them.
+pub fn books(input: &str) -> Vec<String> {
+    let Some(body) = input.strip_prefix('=') else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for t in tokenize(body).0 {
+        if let Tok::Far(f) = t.tok
+            && !out.contains(&f.book)
+        {
+            out.push(f.book);
+        }
+    }
+    out
+}
+
 /// The input after rows or columns are inserted or deleted.
 pub fn splice_input(input: &str, edit: Splice) -> String {
     rewrite(input, |r| r.spliced(edit))

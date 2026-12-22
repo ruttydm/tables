@@ -10,7 +10,7 @@ use super::edit::finish;
 use super::source::Source;
 use super::table_word;
 use crate::edit::tidy;
-use crate::engine::look::{Chart, ChartKind, Line, Look};
+use crate::engine::look::{Chart, ChartKind, Line, Look, Reach, Rule, Wear, is_formula};
 use crate::engine::refs::col_index;
 use crate::engine::{Format, HAlign, Pos, Rect, Style, Tint};
 use crate::files::view::{Kind, land};
@@ -176,8 +176,8 @@ fn relook(mut s: Source, a: &Args, what: &str, f: impl FnOnce(&mut Look)) -> Don
             super::text::note(&format!("The chart {title:?} can’t be drawn. {e}"));
         }
     }
-    for (i, (value, note)) in s.calc.top.cards.iter().enumerate() {
-        for v in [value, note] {
+    for (i, c) in s.calc.top.cards.iter().enumerate() {
+        for v in [&c.value, &c.note] {
             if let crate::engine::Value::Err(e) = v.value {
                 let label = &s.sheet.look.cards[i].label;
                 super::text::note(&format!(
@@ -186,6 +186,16 @@ fn relook(mut s: Source, a: &Args, what: &str, f: impl FnOnce(&mut Look)) -> Don
                     e.explain()
                 ));
             }
+        }
+    }
+    for (r, wrong) in s.sheet.look.rules.iter().zip(&s.calc.top.wrong) {
+        if let Some(e) = wrong {
+            super::text::note(&format!(
+                "The rule {:?} gives {}: {}",
+                r.when,
+                e.text(),
+                e.explain()
+            ));
         }
     }
     let json = if s.sheet.look == before {
@@ -289,10 +299,107 @@ pub fn card(a: &Args) -> Done {
         card.decimals = Some(n.min(10) as u8);
     }
     card.percent |= a.has("percent");
+    if let Some(w) = a.get("signs") {
+        card.signs = match w {
+            "none" => String::new(),
+            "value" => w.into(),
+            f if f.starts_with('=') => formula(&s, f),
+            _ => {
+                return Err("--signs is value, none, or a formula such as '=B2-C2'.".into());
+            }
+        };
+    }
+    if let Some(w) = a.get("link") {
+        card.link = if w == "none" { String::new() } else { w.into() };
+    }
     relook(s, a, "Change the card", |l| match at {
         Some(i) => l.cards[i] = card,
         None => l.cards.push(card),
     })
+}
+
+pub fn rule(a: &Args) -> Done {
+    let s = Source::open(table_word(a)?)?;
+    if a.has("clear") {
+        return relook(s, a, "Remove the rules", |l| l.rules.clear());
+    }
+    let count = s.sheet.look.rules.len();
+    if let Some(n) = a.number("remove")? {
+        if n == 0 || n > count {
+            return Err(format!("There is no rule {n}. There are {count}."));
+        }
+        return relook(s, a, "Remove the rule", |l| {
+            l.rules.remove(n - 1);
+        });
+    }
+    let (Some(on), Some(when)) = (a.get("on"), a.get("when")) else {
+        if a.has("on") || a.has("when") {
+            return Err("A rule needs both --on CELLS and --when TEST.".into());
+        }
+        list_rules(&s);
+        return Ok(0);
+    };
+    let reach = match s.column(on) {
+        Ok(c) => Reach::Column(c),
+        Err(e) => Reach::Cells(
+            cells(&s, on).ok_or_else(|| format!("{on:?} isn’t a column or a range. {e}"))?,
+        ),
+    };
+    let wear = Wear {
+        color: a.get("color").map(tint).transpose()?.flatten(),
+        fill: a.get("fill").map(tint).transpose()?.flatten(),
+        solid: a.has("solid"),
+        bold: a.has("bold"),
+    };
+    if wear == Wear::default() {
+        return Err("Say how the cells that pass should look: --color, --fill or --bold.".into());
+    }
+    let rule = Rule {
+        on: reach,
+        when: if is_formula(when) {
+            formula(&s, when)
+        } else {
+            when.into()
+        },
+        row: a.has("row"),
+        wear,
+    };
+    let same = |r: &Rule| (r.on, &r.when, r.row) == (rule.on, &rule.when, rule.row);
+    let at = s.sheet.look.rules.iter().position(same);
+    relook(s, a, "Change the rules", |l| match at {
+        Some(i) => l.rules[i] = rule,
+        None => l.rules.push(rule),
+    })
+}
+
+/// Each rule with its number, and how many cells it is about now.
+fn list_rules(s: &Source) {
+    if s.sheet.look.rules.is_empty() {
+        super::text::note(
+            "There are no rules. For example: tables rule prices.csv --on change --when '< 0' --color red",
+        );
+    }
+    for (i, r) in s.sheet.look.rules.iter().enumerate() {
+        let on = match r.on {
+            Reach::Column(c) => s.name(c),
+            Reach::Cells(r) => r.to_string(),
+        };
+        let mut how: Vec<String> = Vec::new();
+        let named = |t: Tint| t.name().to_lowercase();
+        how.extend(r.wear.color.map(|c| format!("{} text", named(c))));
+        how.extend(r.wear.fill.map(|c| {
+            let solid = if r.wear.solid { "solid " } else { "" };
+            format!("{solid}{} fill", named(c))
+        }));
+        how.extend(r.wear.bold.then(|| "bold".to_string()));
+        super::text::out(&format!(
+            "{}  {on} {}: {}{}\n",
+            i + 1,
+            r.when,
+            how.join(", "),
+            if r.row { ", the whole row" } else { "" },
+        ));
+    }
 }
 
 pub fn chart(a: &Args) -> Done {

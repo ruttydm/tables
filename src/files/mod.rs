@@ -1,6 +1,7 @@
 //! Tables kept in CSV files, which stay plain files for every other program.
 
 pub mod csv;
+pub mod folders;
 pub mod library;
 pub mod project;
 pub mod view;
