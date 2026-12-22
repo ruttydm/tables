@@ -395,6 +395,8 @@ fn list(app: &App) -> Json {
         json!({
             "id": d.id,
             "title": d.title,
+            "heading": Some(app.label_of(d)).filter(|l| *l != d.title),
+            "folder": app.folders.of(&d.id).map(|g| &g.name),
             "used": used(&d.sheet).map(|r| r.to_string()),
             "file": d.file.as_ref().map(|f| &f.path),
             "on_screen": i == app.open,

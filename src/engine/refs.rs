@@ -2,13 +2,15 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// The largest sheet a reference may name.
 pub const MAX_ROWS: u32 = 500_000;
 pub const MAX_COLS: u32 = 702;
 
 /// A cell's zero-based position. Ordered by column first, so a column range is one contiguous
 /// slice of a `BTreeMap`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Pos {
     pub col: u32,
     pub row: u32,
@@ -27,7 +29,7 @@ impl fmt::Display for Pos {
 }
 
 /// An inclusive rectangle of cells.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub min: Pos,
     pub max: Pos,

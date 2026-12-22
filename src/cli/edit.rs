@@ -119,6 +119,28 @@ fn enter(sheet: &mut Sheet, p: Pos, value: &str) {
     sheet.enter(p, &input);
 }
 
+/// A value for a column that has a list to pick from, written as the list has it. One that isn't
+/// in the list is refused.
+fn chosen(s: &Source, p: Pos, value: &str) -> Result<String, String> {
+    let all = s.sheet.look.choices(p.col);
+    let open = all.is_empty()
+        || value.trim().is_empty()
+        || value.starts_with('=')
+        || p.row < u32::from(s.sheet.header);
+    if open {
+        return Ok(value.into());
+    }
+    let same = |c: &&String| c.eq_ignore_ascii_case(value.trim());
+    all.iter().find(same).cloned().ok_or_else(|| {
+        format!(
+            "{value:?} isn’t one of the choices for {}: {}. `tables column FILE {} --choices` changes them.",
+            s.name(p.col),
+            all.join(", "),
+            s.name(p.col)
+        )
+    })
+}
+
 /// Every cell that differs, results included.
 fn compare(before: &Source, s: &Source) -> (Vec<Json>, Vec<String>) {
     let mut at: Vec<Pos> = before
@@ -193,7 +215,13 @@ pub fn set(a: &Args) -> Done {
         }
     }
     for (p, value) in places {
-        enter(&mut s.sheet, p, value);
+        // Totals and notes under the data are nobody's to choose.
+        let value = if p.row < s.sheet.data().1 {
+            chosen(&s, p, value)?
+        } else {
+            value.into()
+        };
+        enter(&mut s.sheet, p, &value);
     }
     s.run();
     let (json, lines) = compare(&before, &s);
@@ -247,7 +275,9 @@ pub fn add(a: &Args) -> Done {
         // that column itself comes last and has the final say.
         row.sort_by_key(|(c, _)| is_currency_column(&s.sheet, *c));
         for (col, value) in &row {
-            enter(&mut s.sheet, Pos::new(*col, at), value);
+            let p = Pos::new(*col, at);
+            let value = chosen(&s, p, value)?;
+            enter(&mut s.sheet, p, &value);
         }
         json.push(json!({"row": at + 1}));
         let cells: Vec<String> = row
@@ -436,12 +466,30 @@ pub fn column(a: &Args) -> Done {
         s.sheet.set_filter(col, test);
         lines.push(format!("{name} is filtered by {f}"));
     }
-    if ["title", "show", "color", "badges"]
-        .iter()
-        .any(|f| a.has(f))
-    {
+    let dress = [
+        "title", "show", "color", "badges", "wrap", "no-wrap", "choices",
+    ];
+    if dress.iter().any(|f| a.has(f)) {
         let look = std::rc::Rc::make_mut(&mut s.sheet.look);
         let k = look.column(col);
+        if a.has("wrap") || a.has("no-wrap") {
+            k.wrap = a.has("wrap");
+            let how = if k.wrap {
+                "goes on under itself"
+            } else {
+                "stays on one line"
+            };
+            lines.push(format!("Long text in {name} {how}"));
+        }
+        if a.has("choices") {
+            k.choices = a.list("choices");
+            k.choices.retain(|c| c != "none");
+            lines.push(if k.choices.is_empty() {
+                format!("{name} takes anything")
+            } else {
+                format!("{name} is picked from {}", k.choices.join(", "))
+            });
+        }
         if let Some(w) = a.get("title") {
             k.title = (w != "none").then(|| w.to_string());
             lines.push(format!("{name} is headed {w}"));

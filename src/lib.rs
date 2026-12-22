@@ -15,7 +15,9 @@ mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 mod find;
+mod folders;
 mod grid;
+mod links;
 #[cfg(unix)]
 mod mcp;
 #[cfg(target_os = "linux")]
@@ -102,6 +104,8 @@ fn menus() -> Vec<MenuItem<App>> {
         item!("File", "Open File…", "open", "cmd+o"),
         item!("File", "Import a Copy…", "import"),
         item!("File", "Export CSV…", "export", "cmd+shift+e"),
+        item!("File", "Export Excel…", "export-xlsx"),
+        item!("File", "Export PDF…", "export-pdf"),
         MenuItem::separator().menu("File"),
         item!("File", "Keep Tables in Folder…", "folder"),
         item!("File", "Connect Claude or ChatGPT…", "agents"),
@@ -157,6 +161,8 @@ pub fn start() {
     let app = {
         let handle = app.handle();
         app.on_ready(move |_| {
+            let own = handle.clone();
+            handle.update(move |app, _| app.handle = Some(own));
             sync::start(handle.clone());
             open::watch(handle.clone());
             #[cfg(target_os = "linux")]

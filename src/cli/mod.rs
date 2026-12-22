@@ -9,12 +9,17 @@ mod check;
 mod diff;
 mod dress;
 mod edit;
+mod export;
+mod folder;
+mod history;
 mod look;
 mod money;
+mod pdf;
 mod render;
 mod setup;
 pub mod source;
 mod text;
+mod xlsx;
 
 use args::{Args, Command, Flag, flag};
 
@@ -197,13 +202,20 @@ pub const COMMANDS: &[Command] = &[
             &flag(
                 "show",
                 "HOW",
-                "bars behind numbers, heat, signs for red and green, badges for words, or none",
+                "bars behind numbers, heat, signs for red and green, badges for words, links to other files, or none",
             ),
             &COLOR,
             &flag(
                 "badges",
                 "TEXT=COLOUR,…",
                 "The colours of words, such as paid=green,open=yellow",
+            ),
+            &flag("wrap", "", "Long text goes on under itself"),
+            &flag("no-wrap", "", "Long text stays on one line"),
+            &flag(
+                "choices",
+                "A,B,…",
+                "What there is to pick from, or none to take anything",
             ),
             &flag("hide", "", "Leave it out of the app and pictures"),
             &flag("unhide", "", "Show it again"),
@@ -215,6 +227,7 @@ pub const COMMANDS: &[Command] = &[
             "tables column prices.csv value --formula '=[@quantity]*[@price]'",
             "tables column prices.csv note --hide",
             "tables column prices.csv status --title Status --badges open=yellow,paid=green",
+            "tables column prices.csv status --choices open,paid,late",
         ],
         run: edit::column,
     },
@@ -249,6 +262,12 @@ pub const COMMANDS: &[Command] = &[
             &COLOR,
             &flag("decimals", "N", "How many decimals to show"),
             &flag("percent", "", "Show it as a percentage"),
+            &flag(
+                "signs",
+                "value|FORMULA",
+                "Red below zero and green above, by its own value or a formula's, or none",
+            ),
+            &flag("link", "FILE", "The file a press on it opens, or none"),
             &flag("remove", "", "Take the card away"),
             &DRY,
         ],
@@ -259,6 +278,33 @@ pub const COMMANDS: &[Command] = &[
         run: dress::card,
     },
     Command {
+        name: "rule",
+        takes: "FILE --on COLUMN|RANGE --when TEST",
+        about: "Colours that follow what cells hold. Without options, lists a table's rules",
+        flags: &[
+            &flag("on", "COLUMN|RANGE", "Which cells it is about"),
+            &flag(
+                "when",
+                "TEST",
+                "'< 0', '= late', or a formula as for the first cell, such as '=[@due]<TODAY()'",
+            ),
+            &flag("row", "", "Colour the whole row"),
+            &flag("color", "COLOUR", "The colour of the text"),
+            &flag("fill", "COLOUR", "The colour behind it"),
+            &flag("solid", "", "The fill at full strength"),
+            &flag("bold", "", "Bold text"),
+            &flag("remove", "N", "Take rule number N away"),
+            &flag("clear", "", "Take every rule away"),
+            &DRY,
+        ],
+        examples: &[
+            "tables rule invoices.csv --on status --when '= late' --fill red --row",
+            "tables rule stock.csv --on B+2:D+2 --when '< 0' --color red",
+            "tables rule stock.csv",
+        ],
+        run: dress::rule,
+    },
+    Command {
         name: "chart",
         takes: "FILE TITLE",
         about: "Draw a chart above the cells, or change it",
@@ -266,7 +312,7 @@ pub const COMMANDS: &[Command] = &[
             &flag(
                 "kind",
                 "KIND",
-                "bars, columns, line or donut. Default: bars",
+                "bars, columns, line, donut or scatter. Default: bars",
             ),
             &flag(
                 "labels",
@@ -276,7 +322,7 @@ pub const COMMANDS: &[Command] = &[
             &flag(
                 "values",
                 "COLUMN",
-                "What it draws: a column or a formula. Repeat it to compare several",
+                "What it draws: a column or a formula. Repeat it to compare several. A scatter takes two: across and up",
             ),
             &flag("names", "A,B", "What each of several values is called"),
             &flag("colors", "COLOURS", "Their colours, in order"),
@@ -317,6 +363,34 @@ pub const COMMANDS: &[Command] = &[
             "tables style invoices.csv B7 --fill yellow",
         ],
         run: dress::style,
+    },
+    Command {
+        name: "folder",
+        takes: "[add NAME FILE… | remove NAME [FILE…] | rename OLD NEW]",
+        about: "Groups of files in the app's list. Files stay where they are on disk",
+        flags: &[&JSON],
+        examples: &[
+            "tables folder",
+            "tables folder add Studio rent.csv market.csv",
+            "tables folder remove Studio rent.csv",
+            "tables folder rename Studio 'Verdana studio'",
+        ],
+        run: folder::run,
+    },
+    Command {
+        name: "snapshot",
+        takes: "FILE…",
+        about: "Note today's figures from a table's cards in NAME.history.csv, for a chart over time",
+        flags: &[
+            &flag("date", "DAY", "The day they are of. Default: today"),
+            &DRY,
+            &JSON,
+        ],
+        examples: &[
+            "tables snapshot net-worth.csv",
+            "tables chart net-worth.csv 'Over time' --kind line --labels \"='net-worth.history.csv'!date\" --values \"='net-worth.history.csv'![Net worth]\"",
+        ],
+        run: history::snapshot,
     },
     Command {
         name: "new",
@@ -387,6 +461,26 @@ pub const COMMANDS: &[Command] = &[
             "tables render prices.csv --changes --cols name,price",
         ],
         run: render::run,
+    },
+    Command {
+        name: "export",
+        takes: "FILE",
+        about: "Write a table for others: an Excel workbook, or a PDF on A4 or CSV of what is in view",
+        flags: &[
+            &flag(
+                "out",
+                "FILE",
+                "Where to write it. Its ending says what it is: .xlsx, .pdf or .csv (-o)",
+            ),
+            &COLS,
+            &WHERE,
+            &flag("all", "", "Hidden columns and filtered rows too"),
+        ],
+        examples: &[
+            "tables export invoices.csv -o invoices.xlsx",
+            "tables export invoices.csv -o open.pdf --where status=open",
+        ],
+        run: export::run,
     },
     Command {
         name: "open",

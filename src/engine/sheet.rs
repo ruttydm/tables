@@ -14,7 +14,7 @@ use super::eval::{Computed, Env, Grid, Names, Values, World};
 use super::filter::Filter;
 use super::fx::Rate;
 use super::locale;
-use super::look::{self, Figure, Line, Look, Plot, Show, Top};
+use super::look::{self, ChartKind, Figure, Line, Look, Plot, Reach, Rule, Show, Shown, Top, Wear};
 use super::money::Cur;
 use super::parse::{self, Expr};
 use super::refs::{Hidden, MAX_COLS, MAX_ROWS, Pos, Rect, Splice};
@@ -1141,6 +1141,11 @@ impl Calc {
             .map_or(Value::Empty, |c| c.value.clone())
     }
 
+    /// The format a formula takes over from a cell.
+    pub fn passes_on(&self, p: Pos) -> Format {
+        (self.values.get(&p)).map_or(Format::Auto, Computed::passes_on)
+    }
+
     /// Rows the filters hide.
     pub fn hidden(&self) -> &Hidden {
         &self.hidden
@@ -1278,7 +1283,16 @@ impl Calc {
         top.cards = looks
             .cards
             .iter()
-            .map(|c| (figure(&c.value), figure(&c.note)))
+            .map(|c| {
+                let value = figure(&c.value);
+                let sign = match c.signs.as_str() {
+                    "" => None,
+                    "value" => value.value.number(),
+                    f => figure(f).value.number(),
+                };
+                let note = figure(&c.note);
+                Shown { value, note, sign }
+            })
             .collect();
         top.plots = looks
             .charts
@@ -1303,6 +1317,11 @@ impl Calc {
                     _ => all(s),
                 };
                 let mut plot = Plot::default();
+                let dots = c.kind == ChartKind::Scatter;
+                if dots && c.values.len() != 2 {
+                    plot.error =
+                        Some("It takes two columns of numbers: one across and one up.".into());
+                }
                 let (labels, format) = list(&c.labels);
                 if matches!(format, Format::Date | Format::DateTime) {
                     plot.at = labels.iter().filter_map(Value::number).collect();
@@ -1322,6 +1341,12 @@ impl Calc {
                 if let Some(Value::Err(e)) = labels.iter().find(|v| matches!(v, Value::Err(_))) {
                     plot.error = Some(e.explain().into());
                 }
+                // Dots and lines leave out what isn't there; a bar without a number has no length.
+                let gap = if dots || c.kind == ChartKind::Line {
+                    f64::NAN
+                } else {
+                    0.0
+                };
                 for v in &c.values {
                     let (values, format) = list(v);
                     if let Some(Value::Err(e)) = values.iter().find(|v| matches!(v, Value::Err(_)))
@@ -1341,7 +1366,7 @@ impl Calc {
                         format,
                     });
                     plot.values
-                        .push(values.iter().map(|v| v.number().unwrap_or(0.0)).collect());
+                        .push(values.iter().map(|v| v.number().unwrap_or(gap)).collect());
                 }
                 plot
             })
@@ -1394,7 +1419,71 @@ impl Calc {
             }
             top.scales.insert(*col, (lo, hi));
         }
+        for rule in &looks.rules {
+            let wrong = self.dress(sheet, rule, end, env, &mut top);
+            top.wrong.push(wrong);
+        }
         top
+    }
+
+    /// Finds the cells that pass a rule. Ones an earlier rule dressed keep that. Gives the first
+    /// error its formula comes to.
+    fn dress(
+        &self,
+        sheet: &Sheet,
+        rule: &Rule,
+        end: (u32, u32),
+        env: Env<'_>,
+        top: &mut Top,
+    ) -> Option<ErrorKind> {
+        let first = u32::from(sheet.header);
+        let area = match rule.on {
+            Reach::Column(c) if end.1 > first => {
+                Rect::new(Pos::new(c, first), Pos::new(c, end.1 - 1))
+            }
+            Reach::Column(_) => return None,
+            Reach::Cells(r) => r,
+        };
+        let formula = look::is_formula(&rule.when);
+        // Only cells named by letter and number have to be written anew for each cell.
+        let moves = !parse::references(&rule.when).is_empty();
+        let test = Filter::parse(&rule.when);
+        let same = Formula::new(if formula { &rule.when } else { "=0" });
+        let mut env = env;
+        let mut wrong = None;
+        for p in area.iter().filter(|p| !self.hidden.contains(p.row)) {
+            let passes = if formula {
+                env.at = p;
+                let (dc, dr) = (p.col - area.min.col, p.row - area.min.row);
+                let value = if moves && (dc, dr) != (0, 0) {
+                    let input = parse::shift_input(&rule.when, i64::from(dc), i64::from(dr));
+                    env.eval(&Formula::new(&input).expr)
+                } else {
+                    env.eval(&same.expr)
+                };
+                match value {
+                    Value::Bool(b) => b,
+                    Value::Err(e) => {
+                        wrong = wrong.or(Some(e));
+                        false
+                    }
+                    v => v.number().is_some_and(|n| n != 0.0),
+                }
+            } else {
+                let value = self.values.get(&p).map_or(&Value::Empty, |c| &c.value);
+                test.passes(value, sheet.input(p))
+            };
+            if !passes {
+                continue;
+            }
+            let wear: &mut Wear = if rule.row {
+                top.rows.entry(p.row).or_default()
+            } else {
+                top.cells.entry(p).or_default()
+            };
+            *wear = wear.over(rule.wear);
+        }
+        wrong
     }
 
     /// Runs every formula once, after the ones it reads, off an explicit stack: a column of ten

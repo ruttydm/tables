@@ -965,6 +965,213 @@ date,client,currency,amount,paid
         assert_eq!(d.w.selected(), "A2");
     }
 
+    /// A look at the app's own state, once it has been drawn again.
+    fn folder_names(d: &Desk) -> Vec<(String, usize)> {
+        let all = &d.w.rt.state.folders.all;
+        all.iter().map(|g| (g.name.clone(), g.docs.len())).collect()
+    }
+
+    #[test]
+    fn folders_list_their_files_by_title_and_fold() {
+        let mut d = Desk::on("folders", BOOKS);
+        let dir = d.file.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join("more.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(dir.join("more.view.toml"), "title = \"Other things\"\n").unwrap();
+        let settings = std::fs::read_to_string(dir.join(".tables.toml")).unwrap();
+        let folders =
+            "[[folder]]\nname = \"Work\"\nsheets = [\"books.csv\", \"more.csv\", \"gone.csv\"]\n";
+        std::fs::write(dir.join(".tables.toml"), settings + folders).unwrap();
+        d.look();
+        assert_eq!(folder_names(&d), [("Work".into(), 2)]);
+        assert!(
+            d.says("Other things"),
+            "by its title, before it was ever opened"
+        );
+        // The next one in the folder, and round to the first.
+        d.w.press(Key::PageDown, Mods::CTRL);
+        d.w.frames(3);
+        assert_eq!(d.w.rt.state.doc().title, "more.csv");
+        d.w.press(Key::PageDown, Mods::CTRL);
+        d.w.frames(3);
+        assert_eq!(d.w.rt.state.doc().title, "books.csv");
+        let (x, y) = d.w.rt.find("folder-Work/head").unwrap();
+        d.w.drag((x, y), (x, y));
+        assert!(!d.says("Other things"));
+        // Searching looks in closed folders too.
+        d.w.rt
+            .update(|app, _| app.search = rune::TextEdit::new("other"));
+        d.w.frames(3);
+        assert!(d.says("Other things"));
+        d.w.rt.update(|app, _| app.search.clear());
+        // Showing one of its tables opens it again.
+        let id = format!(
+            "file:{}",
+            dir.canonicalize().unwrap().join("more.csv").display()
+        );
+        d.w.rt.update(move |app, tx| app.select_doc(&id, tx));
+        d.w.frames(3);
+        assert!(!d.w.rt.state.folders.is_closed("Work"));
+    }
+
+    #[test]
+    fn a_table_is_dragged_into_a_folder_and_taken_out() {
+        let mut d = Desk::on("drag", BOOKS);
+        let dir = d.file.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join("more.csv"), "a,b\n1,2\n").unwrap();
+        crate::files::folders::put("Work", &[dir.canonicalize().unwrap().join("more.csv")])
+            .unwrap();
+        d.look();
+        let id = d.w.rt.state.doc().id.clone();
+        let from = d.w.rt.find(&format!("table-{id}")).unwrap();
+        let to = d.w.rt.find("folder-Work").unwrap();
+        d.w.drag(from, to);
+        assert_eq!(folder_names(&d), [("Work".into(), 2)]);
+        let kept = std::fs::read_to_string(dir.join(".tables.toml")).unwrap();
+        assert!(kept.contains("\"books.csv\""), "{kept}");
+        assert_eq!(d.w.rt.state.folders.over, None);
+        // One of the app's own tables goes in the same folder.
+        let own = (d.w.rt.state.docs.iter().find(|d| !d.is_file())).map(|d| d.id.clone());
+        let own = own.unwrap();
+        d.w.rt.update(move |app, _| app.move_to(&own, Some("work")));
+        assert_eq!(folder_names(&d), [("Work".into(), 3)]);
+        d.w.rt.update(|app, _| app.remove_folder("Work"));
+        d.w.frames(2);
+        assert_eq!(folder_names(&d), []);
+        assert!(
+            !std::fs::read_to_string(dir.join(".tables.toml"))
+                .unwrap()
+                .contains("folder")
+        );
+        assert!(d.w.rt.state.docs.iter().any(|d| d.title == "more.csv"));
+    }
+
+    #[test]
+    fn a_new_folder_is_named_where_it_stands() {
+        let mut d = Desk::on("naming", BOOKS);
+        let id = d.w.rt.state.doc().id.clone();
+        d.w.rt.update(move |app, tx| app.new_folder(&id, tx));
+        d.w.frames(3);
+        d.w.keys("Books\n");
+        d.w.frames(3);
+        assert_eq!(folder_names(&d), [("Books".into(), 1)]);
+        let dir = d.file.parent().unwrap();
+        let kept = std::fs::read_to_string(dir.join(".tables.toml")).unwrap();
+        assert!(kept.contains("name = \"Books\""), "{kept}");
+    }
+
+    #[test]
+    fn a_cell_with_choices_is_picked_from_its_list() {
+        let mut d = Desk::on("choices", BOOKS);
+        let choices = "[[column]]\nname = \"paid\"\nchoices = [\"yes\", \"no\", \"never\"]\n";
+        std::fs::write(d.file.with_file_name("books.view.toml"), choices).unwrap();
+        d.look();
+        d.w.click_cell("E2");
+        d.w.press(Key::Enter, Mods::NONE);
+        d.w.frames(2);
+        assert_eq!(d.w.rt.state.picks(), ["yes", "no", "never"]);
+        // Return alone leaves it as it is.
+        d.w.press(Key::Enter, Mods::NONE);
+        assert_eq!(d.w.input("E2"), "yes");
+        d.w.click_cell("E2");
+        d.w.press(Key::Enter, Mods::NONE);
+        d.w.press(Key::Down, Mods::NONE);
+        d.w.press(Key::Enter, Mods::NONE);
+        assert_eq!(d.w.input("E2"), "no");
+        assert_eq!(d.w.selected(), "E3");
+        // Part of a word is enough.
+        d.w.keys("nev\t");
+        assert_eq!(d.w.input("E3"), "never");
+        // And a press.
+        d.w.click_cell("E4");
+        d.w.press(Key::Enter, Mods::NONE);
+        d.w.frames(2);
+        d.w.click("choice-yes");
+        assert_eq!(d.w.input("E4"), "yes");
+        // An empty cell stays empty when nothing is chosen.
+        d.w.click_cell("E5");
+        d.w.press(Key::Delete, Mods::NONE);
+        d.w.press(Key::Enter, Mods::NONE);
+        d.w.press(Key::Enter, Mods::NONE);
+        assert_eq!(d.w.input("E5"), "");
+    }
+
+    #[test]
+    fn cells_are_pressed_where_they_are_drawn_among_wrapped_ones() {
+        let long = "word ".repeat(40);
+        let mut d = Desk::on("wrap", &BOOKS.replace("Harbour", long.trim()));
+        let view = "[[column]]\nname = \"client\"\nwidth = 150\nwrap = true\n";
+        std::fs::write(d.file.with_file_name("books.view.toml"), view).unwrap();
+        d.look();
+        let y = |d: &Desk, row| crate::grid::row_middle(&d.w.rt.state, row);
+        assert!(y(&d, 2) - y(&d, 1) > 60.0, "the row grew");
+        for name in ["D2", "D3", "D4", "D5"] {
+            let (x, _) = d.w.at(name);
+            let at = (x, y(&d, pos(name).row));
+            d.w.drag(at, at);
+            assert_eq!(d.w.selected(), name);
+        }
+        let (_, drawn) = d.w.rt.find("D4").unwrap();
+        assert!((drawn - y(&d, 3)).abs() < 3.0);
+        // A wider column needs fewer lines.
+        let before = y(&d, 3);
+        d.w.rt
+            .update(|app, tx| app.change(tx, |s| s.set_width(1, 600.0)));
+        d.w.frames(2);
+        assert!(y(&d, 3) < before);
+    }
+
+    #[test]
+    fn a_formula_and_a_link_lead_to_the_other_file() {
+        let mut d = Desk::on("links", &BOOKS.replace("Kestrel", "rates.csv"));
+        let view = "[[card]]\nlabel = \"Rates\"\nvalue = \"=1\"\nlink = \"rates.csv\"\n\n[[column]]\nname = \"client\"\nshow = \"links\"\n";
+        std::fs::write(d.file.with_file_name("books.view.toml"), view).unwrap();
+        d.look();
+        let back = d.w.rt.state.doc().id.clone();
+        let leads = |d: &mut Desk, go: &mut dyn FnMut(&mut Desk)| {
+            go(d);
+            d.w.frames(3);
+            assert_eq!(d.w.rt.state.doc().title, "rates.csv");
+            let back = back.clone();
+            d.w.rt.update(move |app, tx| app.select_doc(&back, tx));
+            d.w.frames(3);
+        };
+        leads(&mut d, &mut |d| d.w.click("card-0"));
+        leads(&mut d, &mut |d| d.w.click("B4"));
+        d.w.rt.update(|app, tx| {
+            app.select(pos("G2"), pos("G2"));
+            app.change(tx, |s| s.enter(pos("G2"), "='rates.csv'!C2"));
+        });
+        d.w.frames(3);
+        leads(&mut d, &mut |d| d.w.click("follow"));
+        leads(&mut d, &mut |d| d.w.press(Key::Enter, Mods::CTRL));
+        // What names nothing here is only text.
+        d.w.rt
+            .update(|app, _| assert_eq!(app.lead(pos("B2")), None));
+    }
+
+    #[test]
+    fn a_chart_says_its_exact_numbers_under_the_pointer() {
+        let books = BOOKS.replace("GBP", "EUR").replace("USD", "EUR");
+        let mut d = Desk::on("hover", &books);
+        let view = "[[chart]]\ntitle = \"All\"\nkind = \"columns\"\nlabels = \"client\"\nvalues = [\"=D2:D5\"]\n\n\
+                    [[chart]]\ntitle = \"Dots\"\nkind = \"scatter\"\nlabels = \"client\"\nvalues = [\"=SEQUENCE(4)\", \"=D2:D5\"]\n";
+        std::fs::write(d.file.with_file_name("books.view.toml"), view).unwrap();
+        d.look();
+        d.w.frames(3);
+        let over = |d: &mut Desk, key: &str, says: &str| {
+            let all = d.w.rt.elements();
+            let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+            let [x, y, w, h] = e.unwrap_or_else(|| panic!("no {key}")).rect;
+            d.w.rt.pointer_move(x + w / 2.0, y + h / 2.0);
+            d.w.frames(20);
+            let all = d.w.rt.elements();
+            let said: Vec<_> = all.iter().filter_map(|e| e.text.as_deref()).collect();
+            assert!(said.iter().any(|s| s.contains(says)), "{key}: {said:?}");
+        };
+        over(&mut d, "at-1", "€3,150.50");
+        over(&mut d, "dot-2", "€8,800.00");
+    }
+
     #[test]
     fn find_goes_from_one_cell_to_the_next() {
         let mut d = Desk::on("find", BOOKS);

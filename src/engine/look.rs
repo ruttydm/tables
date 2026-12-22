@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::parse::splice_input;
-use super::refs::Splice;
+use super::refs::{Pos, Rect, Splice};
 use super::sheet::Tint;
-use super::value::{self, Format, Value};
+use super::value::{self, ErrorKind, Format, Value};
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
@@ -46,6 +46,8 @@ words! {
         Signs = "signs",
         /// Each text in a rounded label of its own colour.
         Badges = "badges",
+        /// The names of other files, by their titles, which a press opens.
+        Links = "links",
     }
 }
 
@@ -58,6 +60,8 @@ words! {
         Line = "line",
         /// Shares of a whole.
         Donut = "donut",
+        /// A dot for each row: its first value across and its second up.
+        Scatter = "scatter",
     }
 }
 
@@ -87,6 +91,75 @@ pub struct Card {
     pub decimals: Option<u8>,
     #[serde(skip_serializing_if = "is_default")]
     pub percent: bool,
+    /// Colours it red while a number is below zero and green above: `value` for its own, or a
+    /// formula.
+    #[serde(skip_serializing_if = "is_default")]
+    pub signs: String,
+    /// The file a press on it opens.
+    #[serde(skip_serializing_if = "is_default")]
+    pub link: String,
+}
+
+impl Card {
+    /// Its colour, now that its numbers are known.
+    pub fn tint(&self, sign: Option<f64>) -> Option<Tint> {
+        match sign {
+            Some(n) if n < 0.0 => Some(Tint::Red),
+            Some(n) if n > 0.0 => Some(Tint::Green),
+            _ => self.color,
+        }
+    }
+}
+
+/// Which cells a rule tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reach {
+    /// The data in a column.
+    Column(u32),
+    Cells(Rect),
+}
+
+/// How a cell looks while it passes a rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wear {
+    #[serde(skip_serializing_if = "is_default")]
+    pub color: Option<Tint>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub fill: Option<Tint>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub solid: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub bold: bool,
+}
+
+impl Wear {
+    /// Takes from another rule what this one leaves open.
+    pub fn over(self, under: Self) -> Self {
+        Self {
+            color: self.color.or(under.color),
+            fill: self.fill.or(under.fill),
+            solid: if self.fill.is_some() {
+                self.solid
+            } else {
+                under.solid
+            },
+            bold: self.bold || under.bold,
+        }
+    }
+}
+
+/// A look that follows what cells hold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub on: Reach,
+    /// A test as filters have, such as `< 0`, or a formula written as for the first cell.
+    pub when: String,
+    /// Dresses the whole row rather than the cell.
+    #[serde(default)]
+    pub row: bool,
+    #[serde(flatten)]
+    pub wear: Wear,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -112,6 +185,10 @@ pub struct ColumnLook {
     pub show: Option<Show>,
     pub color: Option<Tint>,
     pub badges: BTreeMap<String, Tint>,
+    /// Long text goes on under itself, and the row grows.
+    pub wrap: bool,
+    /// What there is to pick from.
+    pub choices: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +205,8 @@ pub struct Look {
     pub cards: Vec<Card>,
     pub charts: Vec<Chart>,
     pub columns: BTreeMap<u32, ColumnLook>,
+    /// The first to say something about a cell wins.
+    pub rules: Vec<Rule>,
 }
 
 impl Look {
@@ -148,10 +227,16 @@ impl Look {
         for c in &mut self.cards {
             f(&mut c.value);
             f(&mut c.note);
+            f(&mut c.signs);
         }
         for c in &mut self.charts {
             f(&mut c.labels);
             c.values.iter_mut().for_each(&mut f);
+        }
+        for r in &mut self.rules {
+            if is_formula(&r.when) {
+                f(&mut r.when);
+            }
         }
     }
 
@@ -168,6 +253,28 @@ impl Look {
                 .filter_map(|(c, k)| Some((edit.moved(c)?, k)))
                 .collect();
         }
+        self.rules.retain_mut(|r| {
+            let to = match r.on {
+                Reach::Column(c) if edit.cols => edit.moved(c).map(Reach::Column),
+                Reach::Column(c) => Some(Reach::Column(c)),
+                Reach::Cells(a) => (edit.moved_pos(a.min).zip(edit.moved_pos(a.max)))
+                    .map(|(a, b)| Reach::Cells(Rect::new(a, b))),
+            };
+            to.is_some_and(|to| {
+                r.on = to;
+                true
+            })
+        });
+    }
+
+    /// What there is to pick from in a column.
+    pub fn choices(&self, col: u32) -> &[String] {
+        self.columns.get(&col).map_or(&[], |c| &c.choices)
+    }
+
+    /// Whether a column's text goes on under itself.
+    pub fn wraps(&self, col: u32) -> bool {
+        self.columns.get(&col).is_some_and(|c| c.wrap)
     }
 
     pub fn column(&mut self, col: u32) -> &mut ColumnLook {
@@ -242,10 +349,24 @@ pub struct Plot {
     pub error: Option<String>,
 }
 
+/// What a card says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub value: Figure,
+    pub note: Figure,
+    /// The number whose sign colours it.
+    pub sign: Option<f64>,
+}
+
+/// Whether a rule's test is a formula. `= late`, with a space, is a value to look for.
+pub fn is_formula(when: &str) -> bool {
+    when.starts_with('=') && !when.starts_with("= ")
+}
+
 /// Everything above the cells, worked out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Top {
-    pub cards: Vec<(Figure, Figure)>,
+    pub cards: Vec<Shown>,
     pub plots: Vec<Plot>,
     /// The smallest and largest number in each column that draws them.
     pub scales: BTreeMap<u32, (f64, f64)>,
@@ -253,4 +374,16 @@ pub struct Top {
     pub badges: BTreeMap<u32, BTreeMap<String, Tint>>,
     /// How much higher than usual some rows are.
     pub tall: BTreeMap<u32, f32>,
+    /// What rules dress now: whole rows, and single cells.
+    pub rows: BTreeMap<u32, Wear>,
+    pub cells: BTreeMap<Pos, Wear>,
+    /// What went wrong in each rule's formula.
+    pub wrong: Vec<Option<ErrorKind>>,
+}
+
+impl Top {
+    pub fn wear(&self, p: Pos) -> Wear {
+        let row = self.rows.get(&p.row).copied().unwrap_or_default();
+        self.cells.get(&p).map_or(row, |c| c.over(row))
+    }
 }

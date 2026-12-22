@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use serde::Deserialize;
 use toml_edit::{DocumentMut, value};
 
+use super::folders::Kept;
 use crate::engine::eval::LazyRates;
 use crate::engine::fx::Rates;
 use crate::engine::locale::{DATE_SAMPLES, Locale, NUMBER_SAMPLES};
@@ -49,7 +50,7 @@ impl Paths {
 }
 
 /// `~/x` as a full path.
-fn home(p: &str) -> PathBuf {
+pub fn home(p: &str) -> PathBuf {
     match (p.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => p.into(),
@@ -68,6 +69,8 @@ struct User {
     clock: Option<u8>,
     currency: Option<String>,
     rates: Paths,
+    /// Groups in the list, of files that belong to no project.
+    folder: Vec<Kept>,
 }
 
 /// A project's settings, shared by whoever works on it.
@@ -78,6 +81,8 @@ struct Shared {
     currency: Option<String>,
     /// Files with exchange rates, relative to this one.
     rates: Paths,
+    /// Groups in the list.
+    folder: Vec<Kept>,
 }
 
 /// The settings that apply to a file, or to the app's own tables.
@@ -145,11 +150,20 @@ fn system() -> Option<Locale> {
 }
 
 /// The project file for a folder: its own, or the nearest above it.
-fn project_file(dir: &Path) -> Option<PathBuf> {
+pub fn project_file(dir: &Path) -> Option<PathBuf> {
     let dir = std::path::absolute(dir).ok()?;
     dir.ancestors()
         .map(|d| d.join(PROJECT))
         .find(|f| f.is_file())
+}
+
+/// The groups in the list that a settings file names.
+pub fn folders_in(file: &Path) -> Result<Vec<Kept>, String> {
+    if config_file().is_some_and(|c| c == file) {
+        Ok(parse::<User>(file)?.folder)
+    } else {
+        Ok(parse::<Shared>(file)?.folder)
+    }
 }
 
 impl Settings {

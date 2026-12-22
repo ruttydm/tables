@@ -99,8 +99,22 @@ impl App {
         if blank && self.docs.len() > 1 {
             self.docs.remove(0);
         }
+        self.load_folders();
         self.docs.sort_by_key(|d| std::cmp::Reverse(d.modified));
         self.show(0);
+    }
+
+    /// Lists a file that a folder names, and gives its id. Nothing is read until it's shown.
+    pub fn list_file(&mut self, path: &Path) -> String {
+        let id = id_of(path);
+        if !self.docs.iter().any(|d| d.id == id) {
+            let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+            let changed = changed
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64);
+            self.docs.push(file_doc(path.into(), changed));
+        }
+        id
     }
 
     /// Shows a file, adding it to the list if it's new there.
@@ -124,6 +138,7 @@ impl App {
             doc.file.as_mut().expect("just made").table = Some(table);
             self.docs.insert(0, doc);
             self.open += 1;
+            self.load_folders();
             self.forget_old_files();
         }
         store::save_files(&mut self.prefs, &self.docs);
@@ -136,9 +151,11 @@ impl App {
     fn forget_old_files(&mut self) {
         let mut files = 0;
         let open = self.doc().id.clone();
+        let folders = &self.folders;
         self.docs.retain(|d| {
-            files += usize::from(d.is_file());
-            !d.is_file() || files <= RECENT || d.id == open
+            let kept = !d.is_file() || folders.of(&d.id).is_some();
+            files += usize::from(!kept);
+            kept || files <= RECENT || d.id == open
         });
         self.open = self.docs.iter().position(|d| d.id == open).unwrap_or(0);
     }
@@ -211,6 +228,7 @@ impl App {
                 .or_else(|| Some(self.folder()?.join(PROJECT))),
         );
         files.extend(crate::files::project::config_file());
+        files.extend(self.folders.stores.iter().cloned());
         let watched = files.into_iter().map(|f| (f.clone(), stamp(&f))).collect();
         *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = watched;
     }
@@ -238,6 +256,9 @@ impl App {
             }
         };
         locale::set(self.settings.locale);
+        if self.folders.naming.is_none() {
+            self.load_folders();
+        }
         self.calc.world = self
             .settings
             .world(self.doc().file.as_ref().map(|f| f.path.clone()));
@@ -393,7 +414,10 @@ fn file_doc(path: PathBuf, modified: i64) -> Doc {
 
 /// The folder a file is in, with the home folder as `~`.
 pub fn place(path: &Path) -> String {
-    let dir = path.parent().unwrap_or(Path::new("/"));
+    tilde(path.parent().unwrap_or(Path::new("/")))
+}
+
+pub fn tilde(dir: &Path) -> String {
     if let Some(home) = std::env::home_dir()
         && let Ok(rest) = dir.strip_prefix(&home)
     {

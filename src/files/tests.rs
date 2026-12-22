@@ -271,8 +271,8 @@ fn a_look_reads_rows_under_the_data_wherever_they_go() {
     let top = run(&t, &s).top;
     let shown = |i: usize| {
         (
-            top.cards[i].0.shown(None, false),
-            top.cards[i].1.shown(None, false),
+            top.cards[i].value.shown(None, false),
+            top.cards[i].note.shown(None, false),
         )
     };
     assert_eq!(shown(0), ("17".into(), "{C+2}4".into()));
@@ -280,6 +280,26 @@ fn a_look_reads_rows_under_the_data_wherever_they_go() {
     assert_eq!(top.plots[0].labels, ["Alpha", "Beta", "Gamma", "Delta"]);
     assert_eq!(top.plots[0].values, [[10.0, 2.0, 1.0, 4.0]]);
     assert_eq!(top.badges[&1]["eur"], crate::engine::Tint::Green);
+}
+
+/// A date from another file is still a date, in a cell, on a card and under a chart.
+#[test]
+fn dates_from_other_files_stay_dates() {
+    let dir = Dir::new("fardates");
+    dir.put("h.csv", "date,worth\n2026-10-05,5\n2026-11-05,7\n");
+    let path = dir.put("p.csv", PRICES);
+    dir.put(
+        "p.view.toml",
+        "[[card]]\nlabel = \"Last\"\nvalue = \"=MAX(h.csv!date)\"\n\n\
+         [[chart]]\ntitle = \"Over time\"\nkind = \"line\"\nlabels = \"=h.csv!date\"\nvalues = [\"=h.csv!worth\"]\n\n\
+         [cells]\nH1 = \"=h.csv!A2\"\n",
+    );
+    let (t, s) = Table::open(&path).unwrap();
+    let calc = run(&t, &s);
+    assert_eq!(calc.display(&s, at(7, 0)), "Oct 5, 2026");
+    assert_eq!(calc.top.cards[0].value.shown(None, false), "Nov 5, 2026");
+    assert_eq!(calc.top.plots[0].labels, ["Oct 5, 2026", "Nov 5, 2026"]);
+    assert_eq!(calc.top.plots[0].at.len(), 2);
 }
 
 /// Every CSV file named in `TABLES_CHECK`, a list of paths, opens and saves unchanged.

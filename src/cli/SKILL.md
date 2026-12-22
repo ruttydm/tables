@@ -80,15 +80,36 @@ tables chart prices.csv 'By kind' --kind donut --labels '=UNIQUE(kind)' --values
 tables chart prices.csv 'Per month' --kind columns --labels month --values in --values out --names In,Out
 tables column prices.csv value --title Value --show bars    # or heat, signs
 tables column prices.csv status --title Status --badges paid=green,late=red
+tables column prices.csv status --choices open,paid,late    # what a person can pick from
+tables column prices.csv note --wrap --width 300            # long text on several lines
+tables column prices.csv source --show links                # names of files that open on a click
+tables rule prices.csv --on status --when '= late' --row --fill red
+tables rule prices.csv --on value --when '< 0' --color red
 ```
 
 - `B+2` is the second row under the data, and `{B+2}` that cell in a formula. Use them and not
   `B31`, which points elsewhere once a row is added.
-- Charts are `bars`, `columns`, `line` or `donut`. A plain column name draws the rows in view.
+- Charts are `bars`, `columns`, `line`, `donut` or `scatter` (`--values across --values up`). A
+  plain column name draws the rows in view.
+- A colour that means good or bad follows the number: `tables rule` for cells, `--signs value` for a
+  card. Never paint a figure red by hand, for it stays red when the figure turns.
+- `tables card … --link other.csv` opens the file a figure comes from.
 - Colours: gray, red, orange, yellow, green, teal, blue, purple, pink, and accent, which follows
   the person's theme. Keep red and orange for what needs attention.
 - A command on the same card or chart again changes it. `--remove` takes it away.
 - `render` it in `--theme light` and `--theme dark`, and look for cut off text.
+
+## Over time, in folders, and for others
+
+```bash
+tables snapshot net-worth.csv                   # the cards' figures, as today's row in net-worth.history.csv
+tables chart net-worth.csv 'Over time' --kind line --labels "='net-worth.history.csv'!date" --values "='net-worth.history.csv'![Net worth]"
+tables folder add Studio rent.csv market.csv    # a group in the app's list; files stay where they are
+tables export prices.csv -o prices.xlsx         # or .pdf, .csv; --where and --cols choose what goes in
+```
+
+- Take a snapshot after updating a table that has a history. A second one on a day replaces the first.
+- Folders are in the project's `.tables.toml`. `tables folder` lists them.
 
 ## The app
 

@@ -433,3 +433,176 @@ fn a_table_is_dressed_from_the_command_line() {
     );
     assert!(d.fails(&["card", "p.csv", "Nothing"]).contains("formula"));
 }
+
+#[test]
+fn a_column_with_choices_takes_only_those() {
+    let d = Dir::new("choices");
+    d.ok(&["column", "p.csv", "name", "--choices", "Alpha,Beta,Gamma"]);
+    let e = d.fails(&["set", "p.csv", "name=Delta", "--where", "amount=8"]);
+    assert!(e.contains("Alpha, Beta, Gamma"), "{e}");
+    d.ok(&["set", "p.csv", "name=gamma", "--where", "amount=8"]);
+    assert!(d.get("p.csv").contains(",Gamma,GBP"), "as the list has it");
+    assert!(d.fails(&["add", "p.csv", "name=Delta"]).contains("Delta"));
+    let found = d.ok(&["check", "p.csv"]);
+    assert!(found.contains("isn’t one of Alpha, Beta, Gamma"), "{found}");
+    d.ok(&["column", "p.csv", "name", "--choices", "none"]);
+    d.ok(&["set", "p.csv", "name=Delta", "--where", "amount=8"]);
+    assert_eq!(d.get("p.view.toml"), "");
+}
+
+#[test]
+fn rules_and_links_are_kept_and_checked() {
+    let d = Dir::new("rules");
+    d.ok(&[
+        "rule", "p.csv", "--on", "name", "--when", "= Alpha", "--fill", "red", "--row",
+    ]);
+    d.ok(&[
+        "rule", "p.csv", "--on", "E2:E5", "--when", "=E2>20", "--bold",
+    ]);
+    // The same test again changes the rule.
+    d.ok(&[
+        "rule", "p.csv", "--on", "name", "--when", "= Alpha", "--fill", "blue", "--row",
+    ]);
+    let all = d.ok(&["rule", "p.csv"]);
+    assert_eq!(all.lines().count(), 2, "{all}");
+    assert!(
+        all.contains("name = Alpha: blue fill, the whole row"),
+        "{all}"
+    );
+    assert!(all.contains("E2:E5 =E2>20: bold"), "{all}");
+    let s = source::Source::open(&d.0.join("p.csv").to_string_lossy()).unwrap();
+    let rows: Vec<u32> = s.calc.top.rows.keys().copied().collect();
+    assert_eq!(rows, [1, 3]);
+    let cells: Vec<String> = s.calc.top.cells.keys().map(|p| p.to_string()).collect();
+    assert_eq!(cells, ["E2", "E4"], "each row reads its own cells");
+    d.ok(&["rule", "p.csv", "--remove", "1"]);
+    assert_eq!(d.ok(&["rule", "p.csv"]).lines().count(), 1);
+    assert!(
+        d.fails(&["rule", "p.csv", "--on", "name"])
+            .contains("--when")
+    );
+    d.ok(&["card", "p.csv", "Rates", "=1", "--link", "fx"]);
+    assert!(!d.ok(&["check", "p.csv"]).contains("isn’t there"));
+    d.ok(&["card", "p.csv", "Rates", "--link", "gone"]);
+    assert!(
+        d.ok(&["check", "p.csv"])
+            .contains("links to gone, which isn’t there")
+    );
+}
+
+#[test]
+fn folders_are_written_in_the_project_and_leave_files_alone() {
+    let d = Dir::new("folders");
+    let file = |n: &str| d.0.join(n).canonicalize().unwrap();
+    let sheets = |name: &str| {
+        let all = crate::files::folders::read(&[d.0.join(".tables.toml")]).unwrap();
+        (all.into_iter().find(|f| f.name == name)).map(|f| f.sheets)
+    };
+    d.ok(&["folder", "add", "Tables test one", "p.csv", "fx.csv"]);
+    assert_eq!(
+        sheets("Tables test one").unwrap(),
+        [file("p.csv"), file("fx.csv")]
+    );
+    assert!(
+        d.get(".tables.toml")
+            .starts_with("currency = \"EUR\"\nrates = \"fx.csv\"\n")
+    );
+    assert!(
+        d.get(".tables.toml").contains("\n  \"p.csv\",\n"),
+        "relative, a line for each"
+    );
+    // A file is in one folder, and one that is left empty goes.
+    d.ok(&["folder", "add", "Tables test two", "p.csv"]);
+    assert_eq!(sheets("Tables test one").unwrap(), [file("fx.csv")]);
+    d.ok(&["folder", "add", "tables TEST two", "fx.csv"]);
+    assert_eq!(sheets("Tables test one"), None);
+    assert_eq!(sheets("Tables test two").unwrap().len(), 2);
+    // The settings still read, folders and all.
+    d.ok(&["sum", "p.csv", "amount_eur"]);
+    assert!(
+        d.fails(&["folder", "add", "Tables test two"])
+            .contains("Which files")
+    );
+    assert!(
+        d.fails(&["folder", "add", "X", "no.csv"])
+            .contains("no file")
+    );
+    d.ok(&["folder", "remove", "Tables test two", "p.csv"]);
+    assert_eq!(sheets("Tables test two").unwrap(), [file("fx.csv")]);
+}
+
+#[test]
+fn a_snapshot_keeps_one_row_a_day_in_order() {
+    let d = Dir::new("snapshot");
+    assert!(d.fails(&["snapshot", "p.csv"]).contains("no cards"));
+    d.ok(&["card", "p.csv", "Total", "=SUM(amount_eur)"]);
+    d.ok(&["card", "p.csv", "Who", "Alpha"]);
+    d.ok(&["snapshot", "p.csv", "--date", "2026-03-01"]);
+    d.ok(&["snapshot", "p.csv", "--date", "2026-02-01"]);
+    d.ok(&["card", "p.csv", "Rows", "=COUNTA(name)"]);
+    d.ok(&["set", "p.csv", "amount_eur=6", "--where", "currency=EUR"]);
+    d.ok(&["snapshot", "p.csv", "--date", "2026-03-01"]);
+    assert_eq!(
+        d.get("p.history.csv"),
+        "date,Total,Rows\n2026-02-01,140\n2026-03-01,141,4\n"
+    );
+    // A chart draws it, and leaves out what wasn't noted yet.
+    d.ok(&[
+        "chart",
+        "p.csv",
+        "Over time",
+        "--kind",
+        "line",
+        "--labels",
+        "='p.history'!date",
+        "--values",
+        "='p.history'!Total",
+        "--values",
+        "='p.history'!Rows",
+    ]);
+    let s = source::Source::open(&d.0.join("p.csv").to_string_lossy()).unwrap();
+    let plot = &s.calc.top.plots[0];
+    assert_eq!(plot.error, None);
+    assert_eq!(plot.values[0], [140.0, 141.0]);
+    assert!(plot.values[1][0].is_nan() && plot.values[1][1] == 4.0);
+    d.ok(&["card", "p.csv", "Total", "=1/0"]);
+    assert!(
+        d.fails(&["snapshot", "p.csv"])
+            .contains("nothing was noted")
+    );
+}
+
+#[test]
+fn a_table_is_exported_with_its_formulas() {
+    let d = Dir::new("export");
+    d.ok(&["set", "p.csv", "E7==SUM(amount_eur)"]);
+    d.ok(&["look", "p.csv", "--title", "Payments"]);
+    let out = |n: &str| d.0.join(n).to_string_lossy().into_owned();
+    d.ok(&["export", "p.csv", "-o", &out("x.xlsx")]);
+    assert!(
+        std::fs::read(d.0.join("x.xlsx"))
+            .unwrap()
+            .starts_with(b"PK")
+    );
+    d.ok(&["column", "p.csv", "name", "--hide"]);
+    d.ok(&[
+        "export",
+        "p.csv",
+        "-o",
+        &out("x.txt.csv"),
+        "--where",
+        "currency=USD",
+    ]);
+    assert_eq!(
+        d.get("x.txt.csv"),
+        "date,currency,amount,amount_eur\n2026-01-05,USD,100,80\n2026-02-03,USD,50,45\n"
+    );
+    assert!(
+        d.fails(&["export", "p.csv", "-o", "p.doc"])
+            .contains(".xlsx")
+    );
+    assert!(
+        d.fails(&["export", "p.csv", "-o", "p.csv"])
+            .contains("itself")
+    );
+}
