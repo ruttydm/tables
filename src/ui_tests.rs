@@ -4,7 +4,8 @@ use rune::prefs::Prefs;
 use rune::{Env, GesturePhase, Key, KeyEvent, Mods, Runtime, WheelEvent};
 
 use crate::app::App;
-use crate::engine::Pos;
+use crate::engine::look::{Card, Chart, ChartKind, Show};
+use crate::engine::{Pos, Rect, Tint};
 use crate::store::{self, Doc};
 
 struct Window {
@@ -370,6 +371,96 @@ fn a_far_cell_is_scrolled_to_and_drawn() {
 }
 
 #[test]
+fn cells_are_pressed_where_they_are_drawn_under_a_title_and_large_text() {
+    let mut w = Window::blank();
+    w.keys("name\tprice\nAlpha\t12\nBeta\t30\nGamma\t-4\n");
+    w.rt.update(|app, tx| {
+        app.change(tx, |s| {
+            let look = std::rc::Rc::make_mut(&mut s.look);
+            look.title = "Prices".into();
+            look.stripes = true;
+            look.cards.push(Card {
+                label: "Total".into(),
+                value: "=SUM(B:B)".into(),
+                ..Card::default()
+            });
+            look.charts.push(Chart {
+                title: "All".into(),
+                kind: ChartKind::Bars,
+                labels: "=A2:A4".into(),
+                values: vec!["=B2:B4".into()],
+                names: Vec::new(),
+                colors: Vec::new(),
+            });
+            look.column(1).show = Some(Show::Bars);
+            s.restyle(Rect::cell(pos("A3")), |st| st.size = Some(30));
+        });
+    });
+    w.frames(3);
+    // The chart takes the room there is, also when that changes.
+    let middle = |w: &Window| {
+        let [vx, _, vw, _] = w.rt.state.viewport;
+        let (x, _) = w.rt.find("chart-0").unwrap();
+        assert!((x - (vx + vw / 2.0)).abs() < 2.0, "{x} in {vw} from {vx}");
+        vw
+    };
+    let before = middle(&w);
+    w.rt.update(|app, _| app.sidebar = !app.sidebar);
+    w.frames(90);
+    assert!(middle(&w) > before);
+    w.rt.update(|app, _| app.sidebar = !app.sidebar);
+    w.frames(90);
+    assert_eq!(middle(&w), before);
+    let card = w.rt.find("card-0").expect("the card is drawn");
+    assert!(w.rt.find("chart-0").is_some());
+    let press = |w: &mut Window, name: &str| {
+        let row = pos(name).row;
+        let x = w.at(name).0;
+        let y = crate::grid::row_middle(&w.rt.state, row);
+        assert!((150.0..760.0).contains(&y), "{name} is at {y}");
+        w.drag((x, y), (x, y));
+        w.selected()
+    };
+    for name in ["B1", "A2", "B3", "B4", "A6"] {
+        assert_eq!(press(&mut w, name), name);
+        let (_, drawn) = (w.rt.find(name)).unwrap_or_else(|| {
+            w.rt.find("selection")
+                .unwrap_or((0.0, crate::grid::row_middle(&w.rt.state, pos(name).row)))
+        });
+        let y = crate::grid::row_middle(&w.rt.state, pos(name).row);
+        assert!(
+            (drawn - y).abs() < 3.0,
+            "{name} is drawn at {drawn}, not {y}"
+        );
+    }
+    // A press on a card selects nothing else.
+    w.drag(card, card);
+    assert_eq!(w.selected(), "A6");
+    // All of it scrolls away, and the headings of the columns stay.
+    let (x, y) = (700.0, 600.0);
+    w.rt.pointer_move(x, y);
+    for _ in 0..12 {
+        w.rt.wheel(x, y, -100.0);
+        w.frames(1);
+    }
+    w.frames(60);
+    assert!(w.rt.find("card-0").is_none_or(|(_, y)| y < card.1 - 300.0));
+    let far = crate::grid::row_middle(&w.rt.state, 40);
+    let x = w.at("B2").0;
+    w.drag((x, far), (x, far));
+    assert_eq!(w.selected(), "B41");
+    // Going up with the keyboard brings the first rows back under the headings.
+    for _ in 0..2 {
+        w.press(Key::Up, Mods::CMD);
+    }
+    w.frames(5);
+    let sel = w.rt.state.sel().active;
+    let y = crate::grid::row_middle(&w.rt.state, sel.row);
+    let [_, top, _, h] = w.rt.state.viewport;
+    assert!((top..top + h).contains(&y), "row {} is at {y}", sel.row);
+}
+
+#[test]
 fn switching_tables_keeps_an_unfinished_entry_and_its_undo() {
     let mut w = Window::blank();
     w.keys("draft");
@@ -419,6 +510,13 @@ fn a_saved_table_opens_as_it_was() {
     let mut w = Window::open();
     w.click_cell("C3");
     w.keys("$500\n");
+    w.rt.update(|app, tx| {
+        app.change(tx, |s| {
+            let look = std::rc::Rc::make_mut(&mut s.look);
+            (look.title, look.accent) = ("My month".into(), Some(Tint::Teal));
+            look.column(0).title = Some("What".into());
+        });
+    });
     let doc = w.rt.state.doc();
     store::save(&mut prefs, doc);
     store::save_ids(&mut prefs, std::slice::from_ref(doc));

@@ -14,6 +14,7 @@ use super::eval::{Computed, Env, Grid, Names, Values, World};
 use super::filter::Filter;
 use super::fx::Rate;
 use super::locale;
+use super::look::{self, Figure, Line, Look, Plot, Show, Top};
 use super::money::Cur;
 use super::parse::{self, Expr};
 use super::refs::{Hidden, MAX_COLS, MAX_ROWS, Pos, Rect, Splice};
@@ -22,6 +23,7 @@ use super::value::{self, ErrorKind, Format, Value};
 
 /// A palette entry rather than a fixed colour, so a table reads well in light and dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub enum Tint {
     Gray,
     Red,
@@ -32,9 +34,33 @@ pub enum Tint {
     Blue,
     Purple,
     Pink,
+    /// The theme's own colour. Only files and commands give it.
+    Accent,
+}
+
+impl From<Tint> for String {
+    fn from(t: Tint) -> Self {
+        t.name().to_lowercase()
+    }
+}
+
+impl TryFrom<String> for Tint {
+    type Error = String;
+
+    fn try_from(word: String) -> Result<Self, String> {
+        Self::named(&word).ok_or_else(|| format!("There is no colour {word:?}."))
+    }
 }
 
 impl Tint {
+    /// A colour by its name, however it's written.
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .chain([Self::Accent])
+            .find(|t| t.name().eq_ignore_ascii_case(word.trim()))
+    }
+
     pub const ALL: [Self; 9] = [
         Self::Gray,
         Self::Red,
@@ -58,14 +84,18 @@ impl Tint {
             Self::Blue => "Blue",
             Self::Purple => "Purple",
             Self::Pink => "Pink",
+            Self::Accent => "Accent",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HAlign {
+    #[serde(alias = "left")]
     Left,
+    #[serde(alias = "center")]
     Center,
+    #[serde(alias = "right")]
     Right,
 }
 
@@ -89,6 +119,14 @@ pub struct Style {
     /// What `Currency` means for a cell that doesn't name its own.
     #[serde(skip_serializing_if = "is_default")]
     pub currency: Option<Cur>,
+    /// The size of its text, when it isn't the usual one.
+    #[serde(skip_serializing_if = "is_default")]
+    pub size: Option<u8>,
+    /// The fill at full strength, with text that reads on it.
+    #[serde(skip_serializing_if = "is_default")]
+    pub solid: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub line: Option<Line>,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -141,6 +179,7 @@ pub struct Sheet {
     /// The columns and rows of the data file the sheet shows, headings included. Cells past them
     /// are the person's own: totals, notes and worked out columns.
     pub file: Option<(u32, u32)>,
+    pub look: Rc<Look>,
     cols: u32,
     rows: u32,
 }
@@ -156,6 +195,7 @@ impl Default for Sheet {
             columns: Rc::default(),
             fitted: Rc::default(),
             file: None,
+            look: Rc::default(),
             cols: START_COLS,
             rows: START_ROWS,
         }
@@ -681,6 +721,9 @@ impl Sheet {
             })
             .collect();
         self.cells = Rc::new(cells);
+        if *self.look != Look::default() {
+            Rc::make_mut(&mut self.look).splice(edit);
+        }
         if let Some((cols, rows)) = &mut self.file {
             let n = if edit.cols { cols } else { rows };
             if edit.at < *n {
@@ -1055,6 +1098,8 @@ pub struct Calc {
     spills: BTreeMap<Pos, Rect>,
     /// Rows the filters hide.
     hidden: Hidden,
+    /// The figures and charts above the cells, and what columns need to draw their numbers.
+    pub top: Top,
 }
 
 struct Formula {
@@ -1175,6 +1220,181 @@ impl Calc {
                 break;
             }
         }
+        self.top = self.top_of(sheet, now, &names, end);
+    }
+
+    /// Works out what the table's look asks for, now that its cells are known.
+    fn top_of(&self, sheet: &Sheet, now: f64, names: &Names, end: (u32, u32)) -> Top {
+        let mut top = Top {
+            tall: sheet
+                .cells
+                .iter()
+                .filter_map(|(p, c)| Some((p.row, look::extra_height(c.style.size?))))
+                .filter(|(_, h)| *h > 0.0)
+                .fold(BTreeMap::new(), |mut all, (row, h)| {
+                    let most = all.entry(row).or_insert(h);
+                    *most = f32::max(*most, h);
+                    all
+                }),
+            ..Top::default()
+        };
+        let looks = &sheet.look;
+        if **looks == Look::default() {
+            return top;
+        }
+        let locals = Default::default();
+        let used = sheet.used();
+        let env = Env {
+            values: &self.values,
+            used,
+            at: Pos::new(used.0.min(MAX_COLS - 1), 0),
+            now,
+            seed: &self.seed,
+            names,
+            world: &self.world,
+            hidden: &self.hidden,
+            locals: &locals,
+        };
+        // Every value a formula gives, and the format of the first.
+        let all = |input: &str| -> (Vec<Value>, Format) {
+            let f = Formula::new(input);
+            let result = env.arg(&f.expr);
+            let values = match env.block(&result).map(|a| a.grid(&env)) {
+                Some(Ok(g)) => g.cells.clone(),
+                Some(Err(e)) => vec![Value::Err(e)],
+                None => vec![env.scalar(&result)],
+            };
+            (values, env.format_of(&f.expr))
+        };
+        let figure = |input: &str| -> Figure {
+            if !input.starts_with('=') {
+                let (value, format) = (Value::text(input), Format::Text);
+                return Figure { value, format };
+            }
+            let (mut values, format) = all(input);
+            let value = values.drain(..).next().unwrap_or(Value::Empty);
+            Figure { value, format }
+        };
+        top.cards = looks
+            .cards
+            .iter()
+            .map(|c| (figure(&c.value), figure(&c.note)))
+            .collect();
+        top.plots = looks
+            .charts
+            .iter()
+            .map(|c| {
+                // A heading stands for its column, as far as it's in view.
+                let list = |s: &str| match names.find(s) {
+                    Some(col) if !s.starts_with('=') => {
+                        let cells = (u32::from(sheet.header)..end.1)
+                            .filter(|r| !self.hidden.contains(*r))
+                            .map(|r| self.values.get(&Pos::new(col, r)));
+                        let values: Vec<Value> = cells
+                            .map(|c| c.map_or(Value::Empty, |c| c.value.clone()))
+                            .collect();
+                        let first = Pos::new(col, u32::from(sheet.header));
+                        let format = self.values.get(&first).map_or(Format::Auto, |c| c.format);
+                        (values, format)
+                    }
+                    None if !s.starts_with('=') => {
+                        (vec![Value::Err(ErrorKind::Name)], Format::Auto)
+                    }
+                    _ => all(s),
+                };
+                let mut plot = Plot::default();
+                let (labels, format) = list(&c.labels);
+                if matches!(format, Format::Date | Format::DateTime) {
+                    plot.at = labels.iter().filter_map(Value::number).collect();
+                    if plot.at.len() != labels.len() {
+                        plot.at.clear();
+                    }
+                }
+                // First days of months stand for the months.
+                let day = |n: f64| date::pattern(n, "d").as_deref() == Some("1");
+                let months = !plot.at.is_empty() && plot.at.iter().all(|n| day(*n));
+                plot.labels = (labels.iter())
+                    .map(|v| match v.number() {
+                        Some(n) if months => date::pattern(n, "mmm yy").unwrap_or_default(),
+                        _ => value::display(v, format, None),
+                    })
+                    .collect();
+                if let Some(Value::Err(e)) = labels.iter().find(|v| matches!(v, Value::Err(_))) {
+                    plot.error = Some(e.explain().into());
+                }
+                for v in &c.values {
+                    let (values, format) = list(v);
+                    if let Some(Value::Err(e)) = values.iter().find(|v| matches!(v, Value::Err(_)))
+                    {
+                        plot.error = Some(e.explain().into());
+                    }
+                    let like = values.iter().find(|v| v.number().is_some());
+                    let mut own = values.iter().filter_map(Value::currency);
+                    let first = own.next();
+                    if own.any(|c| Some(c) != first) {
+                        plot.error = Some(
+                            "The amounts are in several currencies. Convert them first.".into(),
+                        );
+                    }
+                    plot.like.push(Figure {
+                        value: like.cloned().unwrap_or(Value::Empty),
+                        format,
+                    });
+                    plot.values
+                        .push(values.iter().map(|v| v.number().unwrap_or(0.0)).collect());
+                }
+                plot
+            })
+            .collect();
+        for (col, k) in &looks.columns {
+            if k.show == Some(Show::Badges) {
+                let mut own: BTreeMap<String, Tint> = (k.badges.iter())
+                    .map(|(s, t)| (s.trim().to_lowercase(), *t))
+                    .collect();
+                let mut free = look::BADGES
+                    .into_iter()
+                    .filter(|t| !k.badges.values().any(|o| o == t))
+                    .chain(look::BADGES)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .cycle();
+                let rows = Pos::new(*col, u32::from(sheet.header))..Pos::new(*col, end.1);
+                for (_, c) in self.values.range(rows) {
+                    if let Value::Text(s) = &c.value {
+                        own.entry(s.trim().to_lowercase())
+                            .or_insert_with(|| free.next().unwrap_or(Tint::Gray));
+                    }
+                }
+                top.badges.insert(*col, own);
+            }
+            if !matches!(k.show, Some(Show::Bars | Show::Heat)) {
+                continue;
+            }
+            let rows = Pos::new(*col, u32::from(sheet.header))..Pos::new(*col, end.1);
+            let found: Vec<&Value> = self
+                .values
+                .range(rows)
+                .map(|(_, c)| &c.value)
+                .filter(|v| v.number().is_some())
+                .collect();
+            // Bars of dollars beside bars of yen would mislead.
+            let cur = found.first().and_then(|v| v.currency());
+            if found.is_empty() || found.iter().any(|v| v.currency() != cur) {
+                continue;
+            }
+            let ns = found.iter().filter_map(|v| v.number());
+            let (lo, mut hi) = ns.fold((f64::MAX, f64::MIN), |(lo, hi), n| (lo.min(n), hi.max(n)));
+            let percent = sheet
+                .columns
+                .get(col)
+                .is_some_and(|c| c.format == Format::Percent);
+            if percent && k.show == Some(Show::Bars) && lo >= 0.0 && hi <= 1.0 {
+                // A bar of 40% is 40% long.
+                hi = 1.0;
+            }
+            top.scales.insert(*col, (lo, hi));
+        }
+        top
     }
 
     /// Runs every formula once, after the ones it reads, off an explicit stack: a column of ten

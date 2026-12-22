@@ -14,6 +14,7 @@ use csv::Csv;
 use project::{Stamp, stamp};
 use view::View;
 
+use crate::engine::look::Show;
 use crate::engine::refs::{MAX_COLS, MAX_ROWS};
 use crate::engine::schema::{self, Column, Money};
 use crate::engine::value::parse_literal;
@@ -360,7 +361,11 @@ fn plain_error(e: &io::Error) -> String {
 
 /// Widths that show what the columns hold, given how wide text draws, bold or not. Long text is
 /// cut off rather than pushing everything else out of view.
-pub fn fit(sheet: &Sheet, calc: &Calc, wide: impl Fn(&str, bool) -> f32) -> BTreeMap<u32, f32> {
+pub fn fit(
+    sheet: &Sheet,
+    calc: &Calc,
+    wide: impl Fn(&str, bool, f32) -> f32,
+) -> BTreeMap<u32, f32> {
     const PADDING: f32 = 20.0;
     const MOST: f32 = 280.0;
     const LOOK: u32 = 2_000;
@@ -373,14 +378,27 @@ pub fn fit(sheet: &Sheet, calc: &Calc, wide: impl Fn(&str, bool) -> f32) -> BTre
             let (mut text, mut number) = (0.0, 0.0);
             for r in &look {
                 let p = Pos::new(c, *r);
-                let shown = calc.display(sheet, p);
-                let bold = sheet.style(p).bold || (*r == 0 && sheet.header);
-                let len = wide(shown.lines().next().unwrap_or(""), bold);
+                let mut shown = calc.display(sheet, p);
+                let heading = *r == 0 && sheet.header;
+                let dress = sheet.look.columns.get(&c).filter(|_| heading);
+                if let Some(title) = dress.and_then(|k| k.title.as_ref()) {
+                    shown.clone_from(title);
+                }
+                let style = sheet.style(p);
+                let size = style.size.map_or(13.0, f32::from);
+                let len = wide(
+                    shown.lines().next().unwrap_or(""),
+                    style.bold || heading,
+                    size,
+                );
                 match calc.value(p) {
                     Value::Num(_) | Value::Money(..) => number = f32::max(number, len),
                     _ => text = f32::max(text, len),
                 }
             }
+            // Bars need room to differ in.
+            let bars = sheet.look.columns.get(&c).and_then(|k| k.show) == Some(Show::Bars);
+            let number = if bars { number + 56.0 } else { number };
             (
                 c,
                 (text.min(MOST).max(number) + PADDING)

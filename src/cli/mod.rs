@@ -7,6 +7,7 @@
 mod args;
 mod check;
 mod diff;
+mod dress;
 mod edit;
 mod look;
 mod money;
@@ -32,6 +33,11 @@ const DATE: Flag = flag(
     "date",
     "COLUMN|DAY",
     "Which date sets the exchange rate: a column, a day, or today. Default: the table's date column",
+);
+const COLOR: Flag = flag(
+    "color",
+    "COLOUR",
+    "gray, red, orange, yellow, green, teal, blue, purple, pink, accent or none",
 );
 const DRY: Flag = flag("dry-run", "", "Show what would change without writing it");
 const ALL: Flag = flag("all", "", "Allow a change to more than one row");
@@ -183,6 +189,22 @@ pub const COMMANDS: &[Command] = &[
                 "TEST",
                 "Show only rows that pass in the app, or none",
             ),
+            &flag(
+                "title",
+                "TEXT",
+                "What its heading says instead of its name, or none",
+            ),
+            &flag(
+                "show",
+                "HOW",
+                "bars behind numbers, heat, signs for red and green, badges for words, or none",
+            ),
+            &COLOR,
+            &flag(
+                "badges",
+                "TEXT=COLOUR,…",
+                "The colours of words, such as paid=green,open=yellow",
+            ),
             &flag("hide", "", "Leave it out of the app and pictures"),
             &flag("unhide", "", "Show it again"),
             &flag("remove", "", "Take it out, with its data"),
@@ -192,8 +214,109 @@ pub const COMMANDS: &[Command] = &[
         examples: &[
             "tables column prices.csv value --formula '=[@quantity]*[@price]'",
             "tables column prices.csv note --hide",
+            "tables column prices.csv status --title Status --badges open=yellow,paid=green",
         ],
         run: edit::column,
+    },
+    Command {
+        name: "look",
+        takes: "FILE",
+        about: "Dress a whole table: a title, coloured headings, stripes",
+        flags: &[
+            &flag("title", "TEXT", "A title above the cells, or none"),
+            &flag("note", "TEXT", "A line under the title, or none"),
+            &flag(
+                "accent",
+                "COLOUR",
+                "Colour the headings, stripes and bars. accent follows the desktop's theme",
+            ),
+            &flag("stripes", "on|off", "Every other row on a band"),
+            &flag("lines", "on|off", "Lines between cells"),
+            &flag("freeze", "N", "How many columns stay in view"),
+            &DRY,
+        ],
+        examples: &[
+            "tables look invoices.csv --title Invoices --accent blue --stripes on --lines off",
+        ],
+        run: dress::look,
+    },
+    Command {
+        name: "card",
+        takes: "FILE LABEL [FORMULA]",
+        about: "Put a figure on a card above the cells, or change it",
+        flags: &[
+            &flag("note", "TEXT", "A smaller line under it: text or a formula"),
+            &COLOR,
+            &flag("decimals", "N", "How many decimals to show"),
+            &flag("percent", "", "Show it as a percentage"),
+            &flag("remove", "", "Take the card away"),
+            &DRY,
+        ],
+        examples: &[
+            "tables card invoices.csv Total '=SUMIN(\"EUR\",amount,issued)' --color green",
+            "tables card invoices.csv Open '=COUNTIFS(status,\"open\")' --note 'to chase'",
+        ],
+        run: dress::card,
+    },
+    Command {
+        name: "chart",
+        takes: "FILE TITLE",
+        about: "Draw a chart above the cells, or change it",
+        flags: &[
+            &flag(
+                "kind",
+                "KIND",
+                "bars, columns, line or donut. Default: bars",
+            ),
+            &flag(
+                "labels",
+                "COLUMN",
+                "What the parts are called: a column, or a formula that gives a list",
+            ),
+            &flag(
+                "values",
+                "COLUMN",
+                "What it draws: a column or a formula. Repeat it to compare several",
+            ),
+            &flag("names", "A,B", "What each of several values is called"),
+            &flag("colors", "COLOURS", "Their colours, in order"),
+            &flag("remove", "", "Take the chart away"),
+            &DRY,
+        ],
+        examples: &[
+            "tables chart budget.csv 'In and out' --kind columns --labels month --values in --values out --colors green,red",
+            "tables chart stock.csv Value --kind donut --labels name --values '=price*quantity'",
+        ],
+        run: dress::chart,
+    },
+    Command {
+        name: "style",
+        takes: "FILE RANGE…",
+        about: "Dress cells: bold, colours, size, lines. B+2 is the second row under the data",
+        flags: &[
+            &flag("bold", "", "Bold text"),
+            &flag("no-bold", "", "Text that isn't bold"),
+            &flag("italic", "", "Slanted text"),
+            &flag("size", "N", "The size of the text. Usual is 13"),
+            &flag("color", "COLOUR", "The colour of the text"),
+            &flag("fill", "COLOUR", "The colour behind it"),
+            &flag("solid", "", "The fill at full strength"),
+            &flag("line", "WHERE", "A line above, below, both or box"),
+            &flag("align", "SIDE", "left, center or right"),
+            &flag(
+                "format",
+                "KIND",
+                "auto, text, number, percent, date or datetime",
+            ),
+            &flag("decimals", "N", "How many decimals to show"),
+            &flag("clear", "", "Start from nothing"),
+            &DRY,
+        ],
+        examples: &[
+            "tables style invoices.csv A+2:F+2 --bold --line above",
+            "tables style invoices.csv B7 --fill yellow",
+        ],
+        run: dress::style,
     },
     Command {
         name: "new",

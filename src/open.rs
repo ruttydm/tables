@@ -13,7 +13,7 @@ use crate::files::project::{PROJECT, Settings, Stamp, stamp};
 use crate::files::{Table, library, view};
 use crate::grid;
 use crate::store::{self, Doc, FileDoc};
-use crate::theme::text_width;
+use crate::theme::sized_width;
 
 /// How often open files are looked at. Each look is a few `stat` calls.
 const LOOK: Duration = Duration::from_millis(600);
@@ -48,7 +48,7 @@ fn id_of(path: &Path) -> String {
 
 /// Widths that show what the columns hold, measured as the grid draws it.
 pub fn fit(sheet: &mut Sheet, calc: &Calc) {
-    let widths = crate::files::fit(sheet, calc, text_width);
+    let widths = crate::files::fit(sheet, calc, sized_width);
     sheet.fitted = std::rc::Rc::new(widths);
 }
 
@@ -57,6 +57,7 @@ pub fn detached(sheet: &Sheet, calc: &Calc) -> Sheet {
     let mut out = Sheet::default();
     out.header = sheet.header;
     out.freeze = sheet.freeze;
+    out.look = sheet.look.clone();
     for (p, cell) in sheet.cells() {
         let computed = calc.values().get(p);
         let style = match computed {

@@ -66,6 +66,30 @@ tables render prices.csv --changes -o /tmp/prices.png
 After an edit run `check` and `diff`. When looks matter, or a table is for a person, `render` it
 and look at the picture: changed cells are marked.
 
+## Make it look good
+
+For a table a person will read, add a title, a few cards and a chart or two. None of it touches
+the CSV: it goes in `prices.view.toml`.
+
+```bash
+tables look prices.csv --title Prices --note 'Updated weekly' --accent accent --stripes on --lines off --freeze 1
+tables set prices.csv A+2=Total 'D+2==SUM(value)'          # rows under the data
+tables style prices.csv A+2:D+2 --bold --fill accent --line above
+tables card prices.csv 'Worth today' '={D+2}' --note '=COUNTA(name)&" things"' --color accent
+tables chart prices.csv 'By kind' --kind donut --labels '=UNIQUE(kind)' --values '=SUMIFS(value,kind,UNIQUE(kind))'
+tables chart prices.csv 'Per month' --kind columns --labels month --values in --values out --names In,Out
+tables column prices.csv value --title Value --show bars    # or heat, signs
+tables column prices.csv status --title Status --badges paid=green,late=red
+```
+
+- `B+2` is the second row under the data, and `{B+2}` that cell in a formula. Use them and not
+  `B31`, which points elsewhere once a row is added.
+- Charts are `bars`, `columns`, `line` or `donut`. A plain column name draws the rows in view.
+- Colours: gray, red, orange, yellow, green, teal, blue, purple, pink, and accent, which follows
+  the person's theme. Keep red and orange for what needs attention.
+- A command on the same card or chart again changes it. `--remove` takes it away.
+- `render` it in `--theme light` and `--theme dark`, and look for cut off text.
+
 ## The app
 
 `tables open prices.csv` shows a file in the window, which follows changes to it. The app's own

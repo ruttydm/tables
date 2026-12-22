@@ -11,7 +11,7 @@ use rune::prefs::Prefs;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::filter::Filter;
-use crate::engine::{Cell, Cur, Format, Pos, Sheet, Style};
+use crate::engine::{Cell, Cur, Format, Look, Pos, Sheet, Style};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::files::Table;
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,6 +101,8 @@ pub struct Saved {
     hidden: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filters: Vec<(u32, Filter)>,
+    #[serde(default, skip_serializing_if = "Look::is_plain")]
+    look: Look,
     cells: Vec<(u32, u32, String, Style)>,
 }
 
@@ -123,6 +125,7 @@ impl Saved {
             filters: (doc.sheet.filters.iter())
                 .map(|(col, f)| (*col, f.clone()))
                 .collect(),
+            look: (*doc.sheet.look).clone(),
             cells: doc
                 .sheet
                 .cells()
@@ -144,6 +147,7 @@ impl Saved {
         let mut sheet = Sheet::default();
         sheet.header = self.header;
         sheet.freeze = self.freeze;
+        sheet.look = std::rc::Rc::new(self.look);
         for col in self.hidden {
             sheet.set_hidden(col, true);
         }

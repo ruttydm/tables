@@ -351,3 +351,85 @@ fn results_follow_their_columns_format() {
     }
     assert_eq!(shown.matches("May 1, 2026").count(), 3, "{shown}");
 }
+
+#[test]
+fn a_table_is_dressed_from_the_command_line() {
+    let d = Dir::new("dress");
+    let before = d.get("p.csv");
+    d.ok(&["set", "p.csv", "B+2=Total", "E+2==SUM(amount_eur)"]);
+    d.ok(&[
+        "look",
+        "p.csv",
+        "--title",
+        "Payments",
+        "--accent",
+        "blue",
+        "--stripes",
+        "on",
+        "--lines",
+        "off",
+        "--freeze",
+        "1",
+    ]);
+    d.ok(&[
+        "style", "p.csv", "A+2:E+2", "--bold", "--fill", "accent", "--line", "above",
+    ]);
+    d.ok(&[
+        "card", "p.csv", "In all", "={E+2}", "--note", "euros", "--color", "green",
+    ]);
+    d.ok(&[
+        "chart",
+        "p.csv",
+        "By day",
+        "--kind",
+        "line",
+        "--labels",
+        "date",
+        "--values",
+        "amount_eur",
+    ]);
+    d.ok(&[
+        "column",
+        "p.csv",
+        "currency",
+        "--badges",
+        "EUR=green,USD=blue",
+        "--title",
+        "In",
+    ]);
+    d.ok(&["column", "p.csv", "amount_eur", "--show", "bars"]);
+    let view = d.get("p.view.toml");
+    for part in [
+        "freeze = 1",
+        "title = \"Payments\"",
+        "accent = \"blue\"",
+        "stripes = true",
+        "lines = false",
+        "value = \"={E+2}\"",
+        "kind = \"line\"",
+        "show = \"bars\"",
+        "range = \"A+2:E+2\"",
+        "line = \"above\"",
+    ] {
+        assert!(view.contains(part), "{part}\n---\n{view}");
+    }
+    assert_eq!(d.get("p.csv"), before, "the data hasn't changed");
+    // The same again changes one card, not adds a second.
+    d.ok(&["card", "p.csv", "In all", "--note", "none"]);
+    assert_eq!(d.get("p.view.toml").matches("[[card]]").count(), 1);
+    d.ok(&["card", "p.csv", "In all", "--remove"]);
+    d.ok(&["chart", "p.csv", "By day", "--remove"]);
+    let view = d.get("p.view.toml");
+    assert!(!view.contains("[[card]]") && !view.contains("[[chart]]"));
+    assert!(
+        d.fails(&["look", "p.csv", "--accent", "mauve"])
+            .contains("mauve")
+    );
+    assert!(
+        d.fails(&[
+            "chart", "p.csv", "X", "--labels", "nmae", "--values", "amount"
+        ])
+        .contains("nmae")
+    );
+    assert!(d.fails(&["card", "p.csv", "Nothing"]).contains("formula"));
+}

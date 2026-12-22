@@ -29,6 +29,7 @@ mod swipe;
 #[cfg(not(target_arch = "wasm32"))]
 mod sync;
 mod theme;
+mod top;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
