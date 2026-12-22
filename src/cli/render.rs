@@ -178,7 +178,6 @@ fn draw(a: &Args) -> Done {
     }
 
     // Everything else is hidden, so the picture is just what was asked for.
-    crate::open::fit(&mut s.sheet, &s.calc);
     s.sheet.freeze = 0;
     for c in 0..s.sheet.cols() {
         s.sheet.set_hidden(c, !cols.contains(&c));
@@ -195,6 +194,8 @@ fn draw(a: &Args) -> Done {
     app.docs = vec![Doc::new("picture".into(), s.title(), 0, s.sheet)];
     app.show(0);
     app.calc = s.calc;
+    // The app has just measured without the files that formulas read.
+    crate::open::fit(&mut app.docs[0].sheet, &app.calc);
     app.picture = true;
     app.marked = Rc::new(marked);
     match look {

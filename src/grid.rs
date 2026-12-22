@@ -596,7 +596,9 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
             shown = squeeze(
                 value,
                 computed.map_or(Format::Auto, |c| c.format),
-                style.decimals,
+                style
+                    .decimals
+                    .or_else(|| sheet.columns.get(&p.col).and_then(|c| c.decimals)),
                 room,
                 style.bold,
             );
