@@ -38,9 +38,9 @@ pub fn instructions() -> String {
          written to at once; open_file adds one. Amounts carry their currency: adding euros to dollars is \
          an error, SUMIN(\"EUR\", amounts, dates) converts each at its own day's rate, and FX(\"USD\", \
          \"EUR\", date) is the rate. Columns with a heading can be named: =SUM(amount), =[@amount]*2. Other \
-         tables are read as =SUM(prices.csv!amount) or ='Monthly Budget'!B4. There are no charts or merged \
-         cells. The `tables` command does all this without the window, and draws tables as pictures: see \
-         `tables help`. Functions: {}.",
+         tables are read as =SUM(prices.csv!amount) or ='Monthly Budget'!B4. There are no merged cells. \
+         The `tables` command does all this without the window. It also adds titles, figures on cards, charts, \
+         badges and bars, and draws tables as pictures: see `tables help`. Functions: {}.",
         names.join(", ")
     )
 }
