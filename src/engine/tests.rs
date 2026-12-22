@@ -687,7 +687,7 @@ fn filters_hide_rows_and_subtotals_leave_them_out() {
     s.set_filter(2, Some(filter::Filter::parse("USD")));
     s.enter(pos("J1"), "=SUBTOTAL(9,quantity)");
     let c = calc(&s);
-    assert_eq!(c.hidden().iter().copied().collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(c.hidden().iter().collect::<Vec<_>>(), [2, 3]);
     assert_eq!(c.display(&s, pos("J1")), "15");
     let sums = c.summary(rect("E2:E5")).sums;
     assert_eq!(sums, [(Some(Cur::USD), 9.7)]);

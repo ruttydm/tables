@@ -10,7 +10,10 @@ use std::{
 use rune::prefs::Prefs;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Cell, Pos, Sheet, Style};
+use crate::engine::filter::Filter;
+use crate::engine::{Cell, Cur, Format, Pos, Sheet, Style};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::files::Table;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::sync::Synced;
 
@@ -20,9 +23,19 @@ pub struct Doc {
     /// Milliseconds since 1970, UTC.
     pub modified: i64,
     pub sheet: Sheet,
+    /// Where it is, for a table kept in a file of its own rather than with the app's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub file: Option<FileDoc>,
     pub undo: Vec<(Sheet, Selection)>,
     pub redo: Vec<(Sheet, Selection)>,
     pub sel: Selection,
+}
+
+/// A CSV file in the list. It's read when it is first shown.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct FileDoc {
+    pub path: PathBuf,
+    pub table: Option<Table>,
 }
 
 /// The active cell, and the opposite corner of the rectangle selected from it.
@@ -49,10 +62,19 @@ impl Doc {
             title,
             modified,
             sheet,
+            #[cfg(not(target_arch = "wasm32"))]
+            file: None,
             undo: Vec::new(),
             redo: Vec::new(),
             sel: Selection::cell(Pos::new(0, 0)),
         }
+    }
+
+    pub fn is_file(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.file.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
     }
 
     /// Selects as much of `sel` as is on the sheet.
@@ -72,8 +94,18 @@ pub struct Saved {
     pub title: String,
     pub modified: i64,
     header: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    freeze: u32,
     widths: Vec<(u32, f32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filters: Vec<(u32, Filter)>,
     cells: Vec<(u32, u32, String, Style)>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Saved {
@@ -82,7 +114,15 @@ impl Saved {
             title: doc.title.clone(),
             modified: doc.modified,
             header: doc.sheet.header,
+            freeze: doc.sheet.freeze,
             widths: doc.sheet.widths().iter().map(|(c, w)| (*c, *w)).collect(),
+            hidden: (doc.sheet.columns.iter())
+                .filter(|(_, c)| c.hidden)
+                .map(|(col, _)| *col)
+                .collect(),
+            filters: (doc.sheet.filters.iter())
+                .map(|(col, f)| (*col, f.clone()))
+                .collect(),
             cells: doc
                 .sheet
                 .cells()
@@ -103,10 +143,21 @@ impl Saved {
     pub fn sheet(self) -> Sheet {
         let mut sheet = Sheet::default();
         sheet.header = self.header;
+        sheet.freeze = self.freeze;
+        for col in self.hidden {
+            sheet.set_hidden(col, true);
+        }
+        for (col, f) in self.filters {
+            sheet.set_filter(col, Some(f));
+        }
         for (col, w) in self.widths {
             sheet.set_width(col, w);
         }
-        for (col, row, input, style) in self.cells {
+        for (col, row, input, mut style) in self.cells {
+            // From when dollars were the only money.
+            if style.format == Format::Currency && style.currency.is_none() {
+                style.currency = Some(Cur::USD);
+            }
             sheet.put(
                 Pos::new(col, row),
                 Cell {
@@ -136,7 +187,7 @@ pub fn load(prefs: &Prefs) -> Option<Vec<Doc>> {
 }
 
 pub fn save(prefs: &mut Prefs, doc: &Doc) -> bool {
-    prefs.set(&key(&doc.id), &Saved::of(doc).json()).is_ok()
+    doc.is_file() || prefs.set(&key(&doc.id), &Saved::of(doc).json()).is_ok()
 }
 
 /// Every table as written, by id.
@@ -146,6 +197,31 @@ pub fn raw(prefs: &Prefs) -> BTreeMap<String, String> {
     ids.split_whitespace()
         .filter_map(|id| Some((id.to_string(), prefs.get(&key(id))?)))
         .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const FILES: &str = "files";
+
+/// The files in the list, and when each was last edited or opened.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_files(prefs: &Prefs) -> Vec<(PathBuf, i64)> {
+    prefs
+        .get::<String>(FILES)
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_files(prefs: &mut Prefs, docs: &[Doc]) {
+    let files: Vec<(&PathBuf, i64)> = docs
+        .iter()
+        .filter_map(|d| Some((&d.file.as_ref()?.path, d.modified)))
+        .collect();
+    if files.is_empty() {
+        prefs.remove(FILES).ok();
+    } else if let Ok(json) = serde_json::to_string(&files) {
+        prefs.set(FILES, &json).ok();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -176,7 +252,8 @@ pub fn save_link(prefs: &mut Prefs, dir: Option<&Path>, synced: &Synced) {
 }
 
 pub fn save_ids(prefs: &mut Prefs, docs: &[Doc]) -> bool {
-    let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+    let own = docs.iter().filter(|d| !d.is_file());
+    let ids: Vec<&str> = own.map(|d| d.id.as_str()).collect();
     prefs.set(IDS, &ids.join(" ")).is_ok()
 }
 

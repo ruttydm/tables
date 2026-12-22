@@ -6,17 +6,22 @@ mod actions;
 #[cfg(unix)]
 mod agent;
 mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod cli;
 #[cfg(unix)]
 mod connect;
 mod edit;
 mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+mod find;
 mod grid;
 #[cfg(unix)]
 mod mcp;
 #[cfg(target_os = "linux")]
 mod omarchy;
+#[cfg(not(target_arch = "wasm32"))]
+mod open;
 mod palette;
 mod samples;
 mod store;
@@ -93,7 +98,8 @@ fn menus() -> Vec<MenuItem<App>> {
     }
     vec![
         item!("File", "New Table", "new", "cmd+n"),
-        item!("File", "Import CSV…", "import", "cmd+o"),
+        item!("File", "Open File…", "open", "cmd+o"),
+        item!("File", "Import a Copy…", "import"),
         item!("File", "Export CSV…", "export", "cmd+shift+e"),
         MenuItem::separator().menu("File"),
         item!("File", "Keep Tables in Folder…", "folder"),
@@ -106,6 +112,7 @@ fn menus() -> Vec<MenuItem<App>> {
         item!("Format", "Currency", "currency"),
         item!("Format", "Percent", "percent"),
         item!("Format", "Date", "date"),
+        item!("Format", "Date and Time", "date-time"),
         item!("Format", "Plain Text", "text"),
         item!("Table", "Insert Row Above", "row-above"),
         item!("Table", "Insert Row Below", "row-below"),
@@ -119,6 +126,15 @@ fn menus() -> Vec<MenuItem<App>> {
         item!("Table", "Sort Descending", "sort-down"),
         item!("Table", "Fill Down", "fill-down", "cmd+d"),
         item!("Table", "Fill Right", "fill-right", "cmd+r"),
+        MenuItem::separator().menu("Table"),
+        item!("Table", "Find in Table", "find", "cmd+f"),
+        item!("Table", "Find Next", "find-next", "cmd+g"),
+        item!("Table", "Find Previous", "find-back", "cmd+shift+g"),
+        item!("View", "Keep Columns in View", "freeze"),
+        item!("View", "Hide Columns", "hide-cols"),
+        item!("View", "Show Hidden Columns", "show-cols"),
+        item!("View", "Fit Column Width", "fit-cols"),
+        MenuItem::separator().menu("View"),
         item!("View", "Show or Hide Sidebar", "sidebar", "cmd+\\"),
     ]
 }
@@ -141,6 +157,7 @@ pub fn start() {
         let handle = app.handle();
         app.on_ready(move |_| {
             sync::start(handle.clone());
+            open::watch(handle.clone());
             #[cfg(target_os = "linux")]
             omarchy::watch(handle.clone());
             #[cfg(unix)]
@@ -159,6 +176,13 @@ pub fn start() {
         }
     };
     app.run();
+}
+
+/// Runs a command such as `tables show`, and returns its status. `None` when `args` ask for the
+/// window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn command(args: &[String]) -> Option<u8> {
+    cli::wants(args).then(|| cli::run(args))
 }
 
 /// Serves Tables to a local agent over standard input and output.

@@ -164,8 +164,8 @@ fn respond(request: &Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-/// Has the app run a tool.
-fn forward(name: &str, args: &Value) -> Result<Value, String> {
+/// Has the app run a tool, opening it if need be.
+pub fn forward(name: &str, args: &Value) -> Result<Value, String> {
     let lost = |e: io::Error| format!("Couldn’t reach Tables: {e}");
     let path = socket().ok_or("There is no folder to keep tables in.")?;
     let mut stream = match UnixStream::connect(&path) {
@@ -180,6 +180,17 @@ fn forward(name: &str, args: &Value) -> Result<Value, String> {
     BufReader::new(stream).read_line(&mut line).map_err(lost)?;
     serde_json::from_str::<Result<Value, String>>(&line)
         .unwrap_or_else(|_| Err("Tables closed before it answered.".into()))
+}
+
+/// Hands files to a window that is already open. `false` when there is none.
+pub fn hand_over(files: &[PathBuf]) -> Result<bool, String> {
+    let open = socket().is_some_and(|s| UnixStream::connect(s).is_ok());
+    if open {
+        for f in files {
+            forward("open_file", &json!({"path": f, "focus": true}))?;
+        }
+    }
+    Ok(open)
 }
 
 /// Opens the app behind the window in use, and waits until it takes calls.

@@ -15,7 +15,7 @@ use project::{Stamp, stamp};
 use view::View;
 
 use crate::engine::refs::{MAX_COLS, MAX_ROWS};
-use crate::engine::schema::{self, Column};
+use crate::engine::schema::{self, Column, Money};
 use crate::engine::value::parse_literal;
 use crate::engine::{Calc, Cell, Format, Pos, Sheet, Style, Value, locale};
 
@@ -72,6 +72,19 @@ fn infer(sheet: &Sheet, cols: u32, rows: u32, semicolons: bool) -> BTreeMap<u32,
         semicolons,
         locale::current().month_first,
     )
+}
+
+/// Has columns show as what they hold again, after someone chose otherwise.
+pub fn automatic(sheet: &mut Sheet, cols: std::ops::RangeInclusive<u32>) {
+    let (n, rows) = sheet.data();
+    let mut inferred = infer(sheet, n, rows, false);
+    let columns = Rc::make_mut(&mut sheet.columns);
+    for c in cols {
+        if let Some(new) = inferred.remove(&c) {
+            let hidden = columns.get(&c).is_some_and(|c| c.hidden);
+            columns.insert(c, Column { hidden, ..new });
+        }
+    }
 }
 
 /// The sheet a file's text makes, before its view.
@@ -204,10 +217,36 @@ impl Table {
         stamps(&self.path) != self.stamps
     }
 
+    /// Takes what is there now as seen, without reading it.
+    pub fn saw(&mut self) {
+        self.stamps = stamps(&self.path);
+    }
+
+    /// Brings a sheet in line with the file just written: rows and columns typed at its edge are
+    /// part of it now, and new columns show as what they hold.
+    pub fn settle(&self, sheet: &mut Sheet) {
+        let (cols, rows) = sheet.data();
+        let old = sheet.file.replace((cols, rows)).map_or(0, |f| f.0);
+        let inferred = infer(sheet, cols, rows, self.csv.sep == ';');
+        let columns = Rc::make_mut(&mut sheet.columns);
+        for (c, new) in inferred {
+            let column = columns.entry(c).or_default();
+            if (c >= old || (column.format == Format::Auto && column.money == Money::None))
+                && !column.chosen
+            {
+                *column = Column {
+                    hidden: column.hidden,
+                    decimals: column.decimals,
+                    ..new
+                };
+            }
+        }
+    }
+
     /// The file's text and its view as a sheet would have them.
     pub fn contents(&self, sheet: &Sheet, calc: &Calc) -> (Vec<u8>, View) {
         let (cols, rows) = sheet.data();
-        let table: Vec<Vec<String>> = (0..rows)
+        let mut table: Vec<Vec<String>> = (0..rows)
             .map(|r| {
                 (0..cols)
                     .map(|c| {
@@ -221,6 +260,12 @@ impl Table {
                     .collect()
             })
             .collect();
+        // Rows added and then emptied again.
+        while table.len() > self.csv.rows()
+            && table.last().is_some_and(|r| r.iter().all(String::is_empty))
+        {
+            table.pop();
+        }
         let bytes = self.csv.write(&table);
         let inferred = infer(sheet, cols, rows, self.csv.sep == ';');
         let header = Csv::read(&bytes, Some(self.csv.sep)).is_ok_and(|c| has_header(&c));
@@ -293,10 +338,11 @@ fn plain_error(e: &io::Error) -> String {
     }
 }
 
-/// Widths that show what the columns hold, given how wide a letter is. Long text is cut off
-/// rather than pushing everything else out of view.
-pub fn fit(sheet: &Sheet, calc: &Calc, letter: f32) -> BTreeMap<u32, f32> {
-    const PADDING: f32 = 22.0;
+/// Widths that show what the columns hold, given how wide text draws, bold or not. Long text is
+/// cut off rather than pushing everything else out of view.
+pub fn fit(sheet: &Sheet, calc: &Calc, wide: impl Fn(&str, bool) -> f32) -> BTreeMap<u32, f32> {
+    const PADDING: f32 = 20.0;
+    const MOST: f32 = 280.0;
     const LOOK: u32 = 2_000;
     let (cols, rows) = calc.extent(sheet);
     let look: Vec<u32> = (0..rows.min(LOOK))
@@ -304,18 +350,18 @@ pub fn fit(sheet: &Sheet, calc: &Calc, letter: f32) -> BTreeMap<u32, f32> {
         .collect();
     (0..cols)
         .map(|c| {
-            let (mut text, mut number) = (0, 0);
+            let (mut text, mut number) = (0.0, 0.0);
             for r in &look {
                 let p = Pos::new(c, *r);
-                let len = calc.display(sheet, p).lines().next().unwrap_or("").chars().count();
+                let shown = calc.display(sheet, p);
+                let bold = sheet.style(p).bold || (*r == 0 && sheet.header);
+                let len = wide(shown.lines().next().unwrap_or(""), bold);
                 match calc.value(p) {
-                    Value::Num(_) | Value::Money(..) => number = number.max(len),
-                    _ => text = text.max(len),
+                    Value::Num(_) | Value::Money(..) => number = f32::max(number, len),
+                    _ => text = f32::max(text, len),
                 }
             }
-            // A wide heading over narrow numbers may be cut a little, as in every spreadsheet.
-            let letters = (text as f32).min(36.0).max(number as f32);
-            (c, (letters * letter + PADDING).clamp(56.0, 420.0).round())
+            (c, (text.min(MOST).max(number) + PADDING).clamp(56.0, 420.0).round())
         })
         .collect()
 }

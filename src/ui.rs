@@ -2,7 +2,7 @@
 //! over them.
 
 use rune::{
-    Align, Color, Cx, El, Icon, LocalTime, PointerPress, PopupItem, PopupMenu, ScrollSpec, Side,
+    Align, Color, Cx, El, Icon, Key, LocalTime, PointerPress, PopupItem, PopupMenu, ScrollSpec, Side,
     Spring, Tx, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
@@ -10,7 +10,8 @@ use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 use crate::actions;
 use crate::app::{App, Popover, now_ms, now_serial};
 use crate::edit::Place;
-use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, value};
+use crate::engine::locale::Dates;
+use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, locale, value};
 use crate::grid;
 use crate::store::Doc;
 use crate::swipe;
@@ -25,7 +26,7 @@ pub const ENTRY_W: f32 = SIDEBAR_W - 2.0 * LIST_PAD;
 pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     // Presses in the toolbar leave the keyboard with the grid.
     cx.keyboard_focus_only();
-    let dark = cx.system_dark();
+    let dark = app.dark.unwrap_or_else(|| cx.system_dark());
     let t = app.desktop.map_or_else(|| theme(dark), |d| d.theme());
     let kit = if let Some(d) = &app.desktop {
         cx.help_look(d.help(&t));
@@ -43,6 +44,14 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         kit
     };
     let hair = if cx.env().scale >= 1.5 { 0.5 } else { 1.0 };
+    if app.picture {
+        // Only the cells, for a picture of a table.
+        return row()
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .child(grid::view(app, &t, &kit, hair));
+    }
     let lights = cx.titlebar_inset();
 
     let main = col()
@@ -53,6 +62,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .fill(t.bg)
         .child(toolbar(app, &t, if app.sidebar { 0.0 } else { lights }))
         .child(formula_bar(app, &t, hair))
+        .children(trouble(app, &t))
+        .children(find_bar(app, &t, hair))
         .child(grid::view(app, &t, &kit, hair));
     let mut root = row()
         .w_full()
@@ -338,6 +349,7 @@ fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
     };
     let title = if title.is_empty() { "Untitled" } else { title };
     let (id, menu_id) = (d.id.clone(), d.id.clone());
+    let is_file = d.is_file();
     let preview = preview(app, d, open);
     let e = col()
         .key(format!("table-{}", d.id))
@@ -358,25 +370,40 @@ fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
         })
         .on_secondary_press(move |_: &mut App, at: PointerPress, tx: &mut Tx| {
             let id = menu_id.clone();
-            let menu = PopupMenu::new()
-                .item(PopupItem::new("duplicate", "Duplicate"))
-                .separator()
-                .item(PopupItem::new("delete", "Delete").destructive(true));
+            let menu = if is_file {
+                PopupMenu::new()
+                    .item(PopupItem::new("duplicate", "Copy into Tables"))
+                    .separator()
+                    .item(PopupItem::new("delete", "Close File"))
+            } else {
+                PopupMenu::new()
+                    .item(PopupItem::new("duplicate", "Duplicate"))
+                    .separator()
+                    .item(PopupItem::new("delete", "Delete").destructive(true))
+            };
             tx.popup_menu(menu, at, move |s: &mut App, picked, tx| match picked {
                 Some("duplicate") => s.duplicate_doc(&id, tx),
                 Some("delete") => s.delete_doc(&id, tx),
                 _ => {}
             });
         })
-        .child(
-            text(title)
-                .font(font(13.0, 600.0))
-                .color(match &t.desktop {
-                    Some(d) if open => d.accent_on(d.chosen()).color(),
-                    _ => t.text,
-                })
-                .truncate(),
-        )
+        .child({
+            let ink = match &t.desktop {
+                Some(d) if open => d.accent_on(d.chosen()).color(),
+                _ => t.text,
+            };
+            let name = text(title).font(font(13.0, 600.0)).color(ink).truncate();
+            if is_file {
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_center()
+                    .child(icon(&icons::TABLE, 14.0).color(ink.alpha(0.7)))
+                    .child(name.grow(1.0).min_w(0.0))
+            } else {
+                name
+            }
+        })
         .child(
             row()
                 .w_full()
@@ -436,7 +463,11 @@ fn swipeable(app: &App, t: &Theme, d: &Doc, row_el: El) -> El {
             0x8E_8E93,
             App::duplicate_doc,
         ))
-        .child(button("Delete", &icons::TRASH, 0xFF_3B30, App::delete_doc));
+        .child(if d.is_file() {
+            button("Close", &icons::CLOSE, 0xFF_9500, App::delete_doc)
+        } else {
+            button("Delete", &icons::TRASH, 0xFF_3B30, App::delete_doc)
+        });
     if !shown {
         buttons = buttons.a11y_hidden();
     }
@@ -451,6 +482,10 @@ fn swipeable(app: &App, t: &Theme, d: &Doc, row_el: El) -> El {
 
 /// The first words in a table, under its title in the list.
 fn preview(app: &App, d: &Doc, open: bool) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(f) = &d.file {
+        return crate::open::place(&f.path);
+    }
     let words = grid_words(app, d, open);
     if words.is_empty() {
         "Empty table".into()
@@ -503,9 +538,13 @@ fn today() -> f64 {
 /// The time today, then Yesterday, the weekday, and the date, as Notes dates its list.
 fn when(ms: i64, today: f64) -> String {
     let day = local_serial(ms);
+    let style = locale::current();
     match (today - day) as i64 {
         ..=0 => {
             let l = LocalTime::at(ms);
+            if style.clock24 {
+                return format!("{:02}:{:02}", l.hour, l.minute);
+            }
             format!(
                 "{}:{:02} {}",
                 (l.hour + 11) % 12 + 1,
@@ -515,7 +554,15 @@ fn when(ms: i64, today: f64) -> String {
         }
         1 => "Yesterday".into(),
         2..=6 => date::pattern(day, "dddd").unwrap_or_default(),
-        _ => date::pattern(day, "m/d/yy").unwrap_or_default(),
+        _ => {
+            let look = match style.dates {
+                Dates::Iso => "yyyy-mm-dd",
+                Dates::Dots => "d.m.yy",
+                _ if style.month_first => "m/d/yy",
+                _ => "d/m/yy",
+            };
+            date::pattern(day, look).unwrap_or_default()
+        }
     }
 }
 
@@ -525,7 +572,7 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
     let style = app.style();
     let computed = app.calc.values().get(&app.sel().active);
     let align = style.align.or(computed.map(|c| match c.value {
-        Value::Num(_) => HAlign::Right,
+        Value::Num(_) | Value::Money(..) => HAlign::Right,
         Value::Bool(_) | Value::Err(_) => HAlign::Center,
         _ => HAlign::Left,
     }));
@@ -536,7 +583,25 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
                 .on_press(command("sidebar")),
         );
     }
-    left = left.child(
+    left = left.child(if app.doc().is_file() {
+        // A file's name is its own.
+        row()
+            .h(28.0)
+            .px(6.0)
+            .gap(8.0)
+            .items_center()
+            .min_w(0.0)
+            .child(icon(&icons::TABLE, 16.0).color(t.accent))
+            .child(
+                text(app.doc().title.clone())
+                    .key("title")
+                    .label("File")
+                    .font(font(15.0, 600.0))
+                    .color(t.text)
+                    .truncate()
+                    .min_w(0.0),
+            )
+    } else {
         text_input(&app.title, font(15.0, 600.0))
             .key("title")
             .label("Table name")
@@ -561,8 +626,8 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
                 if !on {
                     s.rename(tx);
                 }
-            }),
-    );
+            })
+    });
 
     let format_name = match app.shown_format() {
         Format::Auto => "Automatic",
@@ -572,6 +637,12 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
         Format::Date => "Date",
         Format::DateTime => "Date and Time",
         Format::Text => "Plain Text",
+    };
+    // An amount says what it's in.
+    let money = computed.and_then(|c| c.value.currency());
+    let format_name = match (&money, app.shown_format()) {
+        (Some(cur), Format::Currency) => cur.code(),
+        _ => format_name,
     };
     let format = button(t, "format", "Number Format")
         .pl(10.0)
@@ -707,13 +778,16 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
     } else {
         let shown = if app.editing.is_some() {
             app.input.text.clone()
+        } else if let Some(from) = app.calc.spilled_from(sel.active) {
+            sheet.input(from).to_string()
         } else {
-            sheet.input(sel.active).to_string()
+            value::untyped(sheet.input(sel.active), &locale::current())
         };
+        let own = app.editing.is_some() || app.calc.spilled_from(sel.active).is_none();
         text(shown)
             .key("bar")
             .label("Formula")
-            .color(t.text)
+            .color(if own { t.text } else { t.muted })
             .font(style)
             .align_y(Align::Center)
             .truncate_fade()
@@ -797,11 +871,35 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
     if s.filled < 2 {
         return None;
     }
-    let shown = |n: f64, cur| value::display(&Value::amount(n, cur), s.format, None);
-    let mut parts = Vec::new();
-    if s.numbers > 1 && s.format != Format::Date {
-        for (cur, sum) in &s.sums {
-            parts.push(("Sum", shown(*sum, *cur)));
+    let shown = |n: f64, cur| {
+        // Adding up leaves crumbs such as 0.30000000000000004.
+        value::display(&Value::amount(n, cur), s.format, None)
+    };
+    let mut parts: Vec<(&str, String)> = Vec::new();
+    let mut note = None;
+    if s.numbers > 1 && !matches!(s.format, Format::Date | Format::DateTime) {
+        const MOST: usize = 4;
+        for (i, (cur, sum)) in s.sums.iter().take(MOST).enumerate() {
+            parts.push((if i == 0 { "Sum" } else { "" }, shown(*sum, *cur)));
+        }
+        if s.sums.len() > MOST {
+            parts.push(("", format!("+{} more", s.sums.len() - MOST)));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let to = app.currency();
+            let plain = s.sums.iter().any(|(cur, _)| cur.is_none());
+            if !plain && s.sums.iter().any(|(cur, _)| *cur != Some(to)) {
+                let (on, how) = app.rate_day();
+                match app.calc.total_in(app.counted(r), to, on) {
+                    Some(total) => {
+                        let total = Value::Money(total, to);
+                        parts.push(("≈", value::display(&total, Format::Currency, None)));
+                        note = Some(how);
+                    }
+                    None => note = Some(format!("no rate to {to} for every amount")),
+                }
+            }
         }
         if let [(cur, sum)] = s.sums[..] {
             let mean = sum / s.numbers as f64;
@@ -813,13 +911,18 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
             parts.push(("Average", mean));
         }
     }
-    parts.push(("Count", s.filled.to_string()));
+    parts.push(("Count", locale::current().number(&s.filled.to_string())));
     let pairs = parts.into_iter().map(|(name, v)| {
+        let v = text(v).font(font(12.0, 600.0)).color(t.text);
+        if name.is_empty() {
+            return row().child(v);
+        }
         row()
             .gap(5.0)
             .child(text(name).font(font(12.0, 400.0)).color(t.muted))
-            .child(text(v).font(font(12.0, 600.0)).color(t.text))
+            .child(v)
     });
+    let note = note.map(|n| text(n).font(font(12.0, 400.0)).color(t.muted));
     Some(
         panel(t)
             .key("summary")
@@ -833,7 +936,108 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
             .items_center()
             .radius(t.r(16.0))
             .inert()
-            .children(pairs),
+            .children(pairs)
+            .children(note),
+    )
+}
+
+/// What went wrong with a file, until it's dismissed or goes right.
+fn trouble(app: &App, t: &Theme) -> Option<El> {
+    let what = app.trouble.as_ref()?;
+    Some(
+        row()
+            .key("trouble")
+            .role("alert")
+            .label(what.clone())
+            .w_full()
+            .px(12.0)
+            .py(7.0)
+            .gap(8.0)
+            .items_center()
+            .fill(t.danger.alpha(0.12))
+            .child(icon(&icons::WARN, 16.0).color(t.danger))
+            .child(
+                text(what.clone())
+                    .font(font(12.0, 500.0))
+                    .color(t.text)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                el().key("dismiss")
+                    .role("button")
+                    .label("Dismiss")
+                    .size(20.0, 20.0)
+                    .center()
+                    .radius(t.r(6.0))
+                    .hover(t.hover)
+                    .child(icon(&icons::CLOSE, 13.0).color(t.muted))
+                    .on_press(|s: &mut App| s.trouble = None),
+            ),
+    )
+}
+
+/// The bar that looks for text in the table.
+fn find_bar(app: &App, t: &Theme, hair: f32) -> Option<El> {
+    let f = app.find.as_ref()?;
+    let count = match (f.input.text.trim().is_empty(), f.hits.len()) {
+        (true, _) => String::new(),
+        (_, 0) => "Not found".into(),
+        (_, n) => match f.place(app.sel().active) {
+            Some(i) => format!("{i} of {n}"),
+            None => format!("{n} found"),
+        },
+    };
+    let step = |key: &'static str, label: &str, glyph| {
+        icon_button(t, key, label, glyph, false).on_press(command(key))
+    };
+    let bar = row()
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(6.0)
+        .items_center()
+        .child(icon(&icons::SEARCH, 15.0).color(t.muted))
+        .child(
+            text_input(&f.input, font(13.0, 400.0))
+                .key(crate::find::FIELD)
+                .label("Find in table")
+                .placeholder("Find in table", t.faint)
+                .single_line()
+                .color(t.text)
+                .caret(t.accent, t.accent.alpha(0.25))
+                .align_y(Align::Center)
+                .no_focus_ring()
+                .grow(1.0)
+                .h_full()
+                .on_edit(|s: &mut App| &mut s.find.get_or_insert_default().input)
+                .on_input_key(|s: &mut App, ev, tx| {
+                    match &ev.key {
+                        Key::Escape => s.close_find(tx),
+                        Key::Enter => s.find_next(ev.mods.shift, tx),
+                        _ => return false,
+                    }
+                    true
+                }),
+        )
+        .child(
+            text(count)
+                .key("found")
+                .font(font(12.0, 400.0))
+                .color(t.muted),
+        )
+        .child(step("find-back", "Previous", &icons::UP))
+        .child(step("find-next", "Next", &icons::CHEVRON))
+        .child(
+            icon_button(t, "find-close", "Close", &icons::CLOSE, false)
+                .on_press(|s: &mut App, tx: &mut Tx| s.close_find(tx)),
+        );
+    Some(
+        col()
+            .w_full()
+            .child(bar)
+            .child(el().w_full().h(hair).fill(t.edge)),
     )
 }
 

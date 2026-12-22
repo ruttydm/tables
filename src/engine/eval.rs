@@ -1,7 +1,7 @@
 //! Evaluates one formula against already computed cells, and works out how its result reads.
 
 use std::cell::{Cell, LazyCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ use super::functions;
 use super::fx::Rates;
 use super::money::Cur;
 use super::parse::{Expr, Far, FarCells, Op};
-use super::refs::{Pos, Rect};
+use super::refs::{Hidden, Pos, Rect};
 use super::sheet::Sheet;
 use super::value::{ErrorKind, Format, Value};
 
@@ -193,7 +193,7 @@ pub struct Env<'a> {
     pub names: &'a Names,
     pub world: &'a World,
     /// Rows a filter hides.
-    pub hidden: &'a BTreeSet<u32>,
+    pub hidden: &'a Hidden,
     /// What `LET` has named, innermost last.
     pub locals: &'a RefCell<Vec<(String, Arg)>>,
 }

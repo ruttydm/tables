@@ -215,14 +215,30 @@ impl Rates {
         out
     }
 
-    /// The table as [`Rates::from_csv`] reads it back.
+    /// The table as [`Rates::from_csv`] reads it back: a row for each day, a column for each
+    /// currency.
     pub fn csv(&self) -> String {
-        let mut out = String::from("date,currency,units_per_eur\n");
-        for (cur, days) in &self.by {
-            for (day, rate) in days {
-                out.push_str(&format!("{},{cur},{rate}\n", date::iso(*day as f64)));
+        let mut days: BTreeMap<i64, BTreeMap<Cur, f64>> = BTreeMap::new();
+        for (cur, by) in &self.by {
+            for (day, rate) in by {
+                days.entry(*day).or_default().insert(*cur, *rate);
             }
         }
+        let mut out = String::from("date");
+        for cur in self.by.keys() {
+            out.push_str(&format!(",{cur}"));
+        }
+        for (day, rates) in days {
+            out.push('\n');
+            out.push_str(&date::iso(day as f64));
+            for cur in self.by.keys() {
+                out.push(',');
+                if let Some(r) = rates.get(cur) {
+                    out.push_str(&r.to_string());
+                }
+            }
+        }
+        out.push('\n');
         out
     }
 }

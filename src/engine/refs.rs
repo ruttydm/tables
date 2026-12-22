@@ -262,3 +262,67 @@ impl fmt::Display for Reference {
         Ok(())
     }
 }
+
+/// Rows left out of view, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hidden(Vec<u32>);
+
+impl Hidden {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> u32 {
+        self.0.len() as u32
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> {
+        self.0.iter().copied()
+    }
+
+    pub fn contains(&self, row: u32) -> bool {
+        self.0.binary_search(&row).is_ok()
+    }
+
+    /// How many rows above this one are in view.
+    pub fn place(&self, row: u32) -> u32 {
+        row - self.0.partition_point(|h| *h < row) as u32
+    }
+
+    /// The row in view with this many in view above it.
+    pub fn row(&self, place: u32) -> u32 {
+        // How many hidden rows come before it.
+        let (mut lo, mut hi) = (0, self.0.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.0[mid] - mid as u32 <= place {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        place + lo as u32
+    }
+}
+
+impl FromIterator<u32> for Hidden {
+    /// The rows must come in order.
+    fn from_iter<T: IntoIterator<Item = u32>>(rows: T) -> Self {
+        Self(rows.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_in_view_are_counted_past_hidden_ones() {
+        let h: Hidden = [1, 2, 5].into_iter().collect();
+        for (i, r) in [0, 3, 4, 6, 7].into_iter().enumerate() {
+            assert_eq!(h.row(i as u32), r);
+            assert_eq!(h.place(r), i as u32);
+        }
+        assert_eq!(h.place(2), 1);
+    }
+}

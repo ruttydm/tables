@@ -11,7 +11,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::filter::Filter;
-use crate::engine::parse::shift_input;
+use crate::engine::parse::{references, shift_input};
 use crate::engine::refs::{MAX_COLS, MAX_ROWS, col_index};
 use crate::engine::schema::{Column, Money};
 use crate::engine::{Calc, Cell, Cur, Format, Pos, Rect, Sheet, Style, col_name};
@@ -377,7 +377,10 @@ impl View {
             if done.contains(p) || cell.input.is_empty() {
                 continue;
             }
-            let input = cell.input.to_string();
+            let mut input = cell.input.to_string();
+            if cell.is_formula() {
+                input = by_name(&input, first, end.1, &heading);
+            }
             if p.col < end.0 && p.row < end.1 {
                 if cell.is_formula() {
                     let kept = Kept {
@@ -397,6 +400,31 @@ impl View {
         out.style = styles(sheet, end);
         out
     }
+}
+
+/// A formula with every reference to all of a column's data written as the column's name, so it
+/// keeps covering rows that other programs add.
+fn by_name(
+    input: &str,
+    first: u32,
+    end: u32,
+    heading: &impl Fn(u32) -> Option<String>,
+) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for (r, span) in references(input) {
+        let r = r.rect();
+        let whole = r.min.col == r.max.col && end > first && (r.min.row, r.max.row) == (first, end - 1);
+        if let Some(name) = whole.then(|| heading(r.min.col)).flatten()
+            && !name.contains(['[', ']', '@'])
+            && end - first > 1
+        {
+            out.push_str(&input[last..span.start]);
+            out.push_str(&format!("[{name}]"));
+            last = span.end;
+        }
+    }
+    out + &input[last..]
 }
 
 /// The formula a whole column has, as written in its first row.

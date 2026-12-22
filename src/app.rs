@@ -1,6 +1,7 @@
 //! What the window shows, and the table-level things a person does: open, make, rename, undo.
 
 use std::cell::Cell as StdCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use rune::prefs::Prefs;
@@ -9,6 +10,8 @@ use rune::{LocalTime, PopupMenuRequest, TextEdit, Tx};
 
 use crate::edit::Editing;
 use crate::engine::{Calc, Cell, Pos, Rect, Sheet, date};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::files::project::Settings;
 use crate::grid::{self, Band};
 use crate::samples;
 use crate::store::{self, Doc, Selection};
@@ -83,6 +86,21 @@ pub struct App {
     pub prefs: Prefs,
     /// The desktop's theme, where the window follows one.
     pub desktop: Option<crate::palette::Palette>,
+    /// What marks a cell apart in a picture of what changed.
+    pub marked: Rc<BTreeSet<Pos>>,
+    /// Draws only the cells.
+    pub picture: bool,
+    /// Light or dark whatever the system is, for pictures.
+    pub dark: Option<bool>,
+    /// What is typed in the find bar, while it's open.
+    pub find: Option<crate::find::Find>,
+    /// Currency, rates and style for the open table.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub settings: Settings,
+    /// Something that went wrong with a file, to tell the person.
+    pub trouble: Option<String>,
+    /// Column widths are to be measured again.
+    pub refit: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub link: crate::sync::Link,
     #[cfg(unix)]
@@ -108,13 +126,36 @@ pub fn now_serial() -> f64 {
 
 impl App {
     pub fn launch() -> Self {
-        #[cfg(not(target_os = "linux"))]
-        return Self::with(Prefs::open(APP_ID));
+        #[cfg(not(target_arch = "wasm32"))]
+        let trouble = match Settings::load(None) {
+            Ok(s) => {
+                crate::engine::locale::set(s.locale);
+                None
+            }
+            Err(e) => Some(e),
+        };
+        let mut app = Self::with(Prefs::open(APP_ID));
         #[cfg(target_os = "linux")]
-        Self {
-            desktop: crate::omarchy::palette(),
-            ..Self::with(Prefs::open(APP_ID))
+        {
+            app.desktop = crate::omarchy::palette();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.trouble = trouble;
+            app.list_files();
+            let named = std::env::args_os().skip(1).filter(|a| {
+                !a.to_string_lossy().starts_with("--")
+            });
+            let mut tx = Tx::default();
+            for file in named {
+                if let Err(e) = app.open_file(file.as_ref(), &mut tx) {
+                    app.trouble = Some(e);
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        app.show(0);
+        app
     }
 
     pub fn with(prefs: Prefs) -> Self {
@@ -150,6 +191,14 @@ impl App {
             band: Band::default(),
             prefs,
             desktop: None,
+            marked: Rc::default(),
+            picture: false,
+            dark: None,
+            find: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            settings: Settings::plain(),
+            trouble: None,
+            refit: false,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
             #[cfg(unix)]
@@ -185,8 +234,12 @@ impl App {
         self.doc().sel
     }
 
-    fn show(&mut self, i: usize) {
+    pub fn show(&mut self, i: usize) {
         self.open = i;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.load_shown();
+        self.refit = true;
+        self.find = None;
         self.title = TextEdit::new(self.doc().title.clone());
         self.editing = None;
         self.popover = None;
@@ -199,7 +252,29 @@ impl App {
 
     pub fn recalc(&mut self) {
         let sheet = self.doc().sheet.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.share_titles();
         self.calc.run(&sheet, now_serial());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if std::mem::take(&mut self.refit) && sheet.file.is_some() {
+                let i = self.open;
+                crate::open::fit(&mut self.docs[i].sheet, &self.calc);
+            }
+            self.watch_shown();
+        }
+        if let Some(f) = &mut self.find {
+            f.stale();
+        }
+    }
+
+    /// Whether a table has edits that aren't in its file yet, which are then no longer due.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn take_unsaved(&mut self, i: usize) -> bool {
+        let id = &self.docs[i].id;
+        let before = self.unsaved.len();
+        self.unsaved.retain(|u| u != id);
+        self.unsaved.len() < before
     }
 
     /// Runs one undoable change to the open table.
@@ -273,17 +348,32 @@ impl App {
             Some(due) => tx.wake_at(due),
             None => {}
         }
+        self.poll_find(tx);
         self.poll_swipe(clock, tx)
     }
 
     pub fn save(&mut self) {
         if self.save_at.take().is_some() {
-            for id in std::mem::take(&mut self.unsaved) {
-                if let Some(doc) = self.docs.iter().find(|d| d.id == id) {
-                    store::save(&mut self.prefs, doc);
+            for id in self.unsaved.clone() {
+                let Some(i) = self.docs.iter().position(|d| d.id == id) else {
+                    continue;
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(f) = &self.docs[i].file {
+                    // One another program has changed waits until both versions are kept.
+                    let waits = f.table.as_ref().is_some_and(crate::files::Table::is_changed);
+                    if !waits {
+                        self.save_file(i);
+                    } else {
+                        continue;
+                    }
                 }
+                store::save(&mut self.prefs, &self.docs[i]);
+                self.unsaved.retain(|u| *u != id);
             }
             store::save_ids(&mut self.prefs, &self.docs);
+            #[cfg(not(target_arch = "wasm32"))]
+            store::save_files(&mut self.prefs, &self.docs);
             #[cfg(not(target_arch = "wasm32"))]
             self.tables_saved();
         }
@@ -336,10 +426,25 @@ impl App {
 
     pub fn duplicate_doc(&mut self, id: &str, tx: &mut Tx) {
         self.settle(tx);
-        if let Some(d) = self.docs.iter().find(|d| d.id == id) {
-            let (title, sheet) = (format!("{} copy", d.title), d.sheet.clone());
-            self.new_doc(&title, sheet, tx);
+        let Some(i) = self.docs.iter().position(|d| d.id == id) else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.docs[i].is_file() {
+            // The copy is one of the app's own tables.
+            if let Err(e) = self.read_listed(i) {
+                self.trouble = Some(e);
+                return;
+            }
+            let sheet = crate::open::detached(&self.docs[i].sheet, &self.results(i));
+            let title = self.docs[i].title.clone();
+            let title = title.rsplit_once('.').map_or(title.as_str(), |(t, _)| t);
+            self.new_doc(title, sheet, tx);
+            return;
         }
+        let d = &self.docs[i];
+        let (title, sheet) = (format!("{} copy", d.title), d.sheet.clone());
+        self.new_doc(&title, sheet, tx);
     }
 
     pub fn delete_doc(&mut self, id: &str, tx: &mut Tx) {
@@ -366,6 +471,8 @@ impl App {
             store::save(&mut self.prefs, &self.docs[0]);
         }
         store::save_ids(&mut self.prefs, &self.docs);
+        #[cfg(not(target_arch = "wasm32"))]
+        store::save_files(&mut self.prefs, &self.docs);
         if was_open {
             self.show(i.min(self.docs.len() - 1));
             tx.scroll_to_instant(grid::SCROLLER, 0.0, 0.0);
@@ -415,6 +522,11 @@ impl App {
 
     /// Takes the title field's text as the open table's name.
     pub fn rename(&mut self, tx: &mut Tx) {
+        if self.doc().is_file() {
+            // A file's name is its own.
+            self.title = TextEdit::new(self.doc().title.clone());
+            return;
+        }
         let title = self.title.text.trim().to_string();
         if title != self.doc().title {
             self.doc_mut().title = title;
@@ -424,6 +536,9 @@ impl App {
 
     /// Names the table at `i`, unless the title field holds a name still being typed.
     pub fn rename_at(&mut self, i: usize, title: &str, tx: &mut Tx) -> Result<(), String> {
+        if self.docs[i].is_file() {
+            return Err("This table is a file. Rename the file instead.".into());
+        }
         if i == self.open {
             if self.title.text.trim() != self.docs[i].title {
                 return Err("The person is renaming this table. Try again shortly.".into());

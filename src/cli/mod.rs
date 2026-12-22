@@ -1,0 +1,373 @@
+//! The command line: everything the app does to a table, without its window.
+//!
+//! Commands read and write files themselves. A window that has the file open notices and shows
+//! the change. Results go to standard output, and what went wrong to standard error with a
+//! status of 2. `check` and `calc` end with 1 when they find a problem in the table.
+
+mod args;
+mod check;
+mod diff;
+mod edit;
+mod look;
+mod money;
+mod render;
+mod setup;
+pub mod source;
+mod text;
+
+use args::{Args, Command, Flag, flag};
+
+/// A command's status, or what stopped it.
+pub type Done = Result<u8, String>;
+
+const WHERE: Flag = flag(
+    "where",
+    "TEST",
+    "Only rows that pass, such as currency=USD, amount>=100, name~coffee or status!=paid. Repeat to require several (-w)",
+);
+const COLS: Flag = flag("cols", "NAMES", "Only these columns, separated by commas");
+const JSON: Flag = flag("json", "", "Write JSON, with exact values");
+const IN: Flag = flag("in", "CUR", "Also convert amounts to this currency");
+const DATE: Flag = flag(
+    "date",
+    "COLUMN|DAY",
+    "Which date sets the exchange rate: a column, a day, or today. Default: the table's date column",
+);
+const DRY: Flag = flag("dry-run", "", "Show what would change without writing it");
+const ALL: Flag = flag("all", "", "Allow a change to more than one row");
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        name: "show",
+        takes: "FILE [RANGE]",
+        about: "Print a table",
+        flags: &[
+            &COLS,
+            &WHERE,
+            &flag("sort", "COLUMN", "Order by a column, or -COLUMN for largest first"),
+            &IN,
+            &DATE,
+            &flag("limit", "N", "How many rows to print, 0 for all. Default: 40 (-n)"),
+            &flag("tail", "", "The last rows instead of the first"),
+            &flag("formulas", "", "Formulas instead of their results"),
+            &flag("raw", "", "Values as the file has them, without styles"),
+            &flag("wide", "", "Don't cut long text short"),
+            &JSON,
+            &flag("csv", "", "Write CSV"),
+            &flag("md", "", "Write a Markdown table"),
+        ],
+        examples: &[
+            "tables show prices.csv --where currency=USD --sort -amount",
+            "tables show payments.csv --cols booking_date,amount --in EUR",
+            "tables show prices.csv B2:D9 --json",
+        ],
+        run: look::show,
+    },
+    Command {
+        name: "columns",
+        takes: "FILE",
+        about: "List a table's columns: their type, currency and an example",
+        flags: &[&JSON],
+        examples: &["tables columns prices.csv"],
+        run: look::columns,
+    },
+    Command {
+        name: "sum",
+        takes: "FILE COLUMN…",
+        about: "Total columns, each currency on its own",
+        flags: &[
+            &flag("by", "COLUMN", "A total for each value of a column. Repeat for more"),
+            &WHERE,
+            &IN,
+            &DATE,
+            &JSON,
+        ],
+        examples: &[
+            "tables sum payments.csv amount --by currency",
+            "tables sum payments.csv amount --in EUR --date booking_date",
+        ],
+        run: look::sum,
+    },
+    Command {
+        name: "calc",
+        takes: "[FILE] FORMULA…",
+        about: "Work out formulas, with a table's columns by name",
+        flags: &[&JSON],
+        examples: &[
+            "tables calc prices.csv '=SUM(quantity)' '=MAX(B:B)'",
+            "tables calc payments.csv '=SUMIN(\"EUR\", amount, booking_date)'",
+            "tables calc '=PMT(4%/12, 360, 250000)'",
+        ],
+        run: look::calc,
+    },
+    Command {
+        name: "set",
+        takes: "FILE CELL=VALUE… | COLUMN=VALUE… --where TEST",
+        about: "Change cells. A value that starts with = is a formula",
+        flags: &[&WHERE, &ALL, &DRY, &JSON],
+        examples: &[
+            "tables set prices.csv price=4.85 --where name=Alpha",
+            "tables set prices.csv C7=12 D7=\"2026-12-21\"",
+            "tables set prices.csv status=closed --where quantity=0 --all --dry-run",
+        ],
+        run: edit::set,
+    },
+    Command {
+        name: "add",
+        takes: "FILE COLUMN=VALUE…",
+        about: "Add a row under the data",
+        flags: &[
+            &flag("from", "CSV", "Add every row of a file with the same headings, or - for standard input"),
+            &DRY,
+            &JSON,
+        ],
+        examples: &["tables add prices.csv name=Delta currency=EUR price=12.5"],
+        run: edit::add,
+    },
+    Command {
+        name: "delete",
+        takes: "FILE [ROW…]",
+        about: "Delete rows, by number or by --where",
+        flags: &[&WHERE, &ALL, &DRY, &JSON],
+        examples: &["tables delete prices.csv --where quantity=0 --all"],
+        run: edit::delete,
+    },
+    Command {
+        name: "sort",
+        takes: "FILE COLUMN",
+        about: "Put the rows of a file in order",
+        flags: &[&flag("desc", "", "Largest first"), &DRY, &JSON],
+        examples: &["tables sort prices.csv price --desc"],
+        run: edit::sort,
+    },
+    Command {
+        name: "column",
+        takes: "FILE COLUMN",
+        about: "Add a worked out column, or change how one looks",
+        flags: &[
+            &flag("formula", "FORMULA", "Works out every row, such as =[@quantity]*[@price]"),
+            &flag("format", "TYPE", "auto, text, number, currency, percent, date or datetime"),
+            &flag("currency", "CUR|COLUMN", "The currency its amounts are in, or the column that says"),
+            &flag("decimals", "N", "How many decimals to show"),
+            &flag("width", "N", "Its width, or auto"),
+            &flag("filter", "TEST", "Show only rows that pass in the app, or none"),
+            &flag("hide", "", "Leave it out of the app and pictures"),
+            &flag("unhide", "", "Show it again"),
+            &flag("remove", "", "Take it out, with its data"),
+            &DRY,
+            &JSON,
+        ],
+        examples: &[
+            "tables column prices.csv value --formula '=[@quantity]*[@price]'",
+            "tables column prices.csv note --hide",
+        ],
+        run: edit::column,
+    },
+    Command {
+        name: "new",
+        takes: "FILE COLUMN…",
+        about: "Make a CSV file with these headings",
+        flags: &[],
+        examples: &["tables new trips.csv date place cost_eur"],
+        run: edit::new,
+    },
+    Command {
+        name: "check",
+        takes: "FILE|FOLDER…",
+        about: "Look for mistakes: errors, mixed currencies, missing rates, odd values",
+        flags: &[
+            &flag("tolerance", "PERCENT", "How far a converted column may be from the rate. Default: 2"),
+            &flag("strict", "", "End with status 1 for warnings too"),
+            &flag("each", "N", "How many of the same problem to list. Default: 5"),
+            &JSON,
+        ],
+        examples: &["tables check prices.csv", "tables check finance/ --strict"],
+        run: check::run,
+    },
+    Command {
+        name: "diff",
+        takes: "FILE [REVISION|FILE]",
+        about: "What changed since the last commit, a revision or another file, cell by cell",
+        flags: &[&JSON],
+        examples: &["tables diff prices.csv", "tables diff prices.csv main~3", "tables diff old.csv new.csv"],
+        run: diff::run,
+    },
+    Command {
+        name: "render",
+        takes: "FILE [RANGE]",
+        about: "Draw a table as a PNG, to check it by eye",
+        flags: &[
+            &flag("out", "PNG", "Where to write it. Default: beside a temporary folder, printed when done (-o)"),
+            &COLS,
+            &WHERE,
+            &flag("limit", "N", "How many rows to draw. Default: 50 (-n)"),
+            &flag("changes", "", "Mark what changed since the last commit"),
+            &flag("since", "REVISION", "Mark what changed since a revision"),
+            &flag("theme", "NAME", "light, dark, desktop or an Omarchy theme's folder. Default: desktop"),
+            &flag("scale", "N", "Pixels per point. Default: 2"),
+            &flag("all", "", "Hidden columns and filtered rows too"),
+        ],
+        examples: &[
+            "tables render prices.csv -o prices.png",
+            "tables render prices.csv --changes --cols name,price",
+        ],
+        run: render::run,
+    },
+    Command {
+        name: "open",
+        takes: "FILE",
+        about: "Open a file in the app",
+        flags: &[],
+        examples: &["tables open prices.csv"],
+        run: setup::open,
+    },
+    Command {
+        name: "list",
+        takes: "",
+        about: "List the app's own tables. Name one as @Title in place of a file",
+        flags: &[&JSON],
+        examples: &["tables show '@Monthly Budget'"],
+        run: setup::list,
+    },
+    Command {
+        name: "fx",
+        takes: "[update | [AMOUNT] FROM TO [DAY]]",
+        about: "Exchange rates: which there are, a conversion, or a download of the ECB's",
+        flags: &[&JSON],
+        examples: &["tables fx", "tables fx update", "tables fx 250 USD EUR 2026-03-31"],
+        run: money::fx,
+    },
+    Command {
+        name: "config",
+        takes: "[SETTING VALUE]",
+        about: "How numbers and dates look: numbers, dates, clock and currency",
+        flags: &[&flag("unset", "", "Go back to the system's own")],
+        examples: &[
+            "tables config",
+            "tables config numbers 1.234,56",
+            "tables config currency EUR",
+            "tables config dates --unset",
+        ],
+        run: setup::config,
+    },
+    Command {
+        name: "functions",
+        takes: "[WORD]",
+        about: "List the functions formulas can use",
+        flags: &[&JSON],
+        examples: &["tables functions date"],
+        run: setup::functions,
+    },
+    Command {
+        name: "skill",
+        takes: "",
+        about: "Print instructions for coding agents, or install them",
+        flags: &[&flag("install", "", "Put them where Claude Code and Codex look for skills")],
+        examples: &["tables skill --install"],
+        run: setup::skill,
+    },
+];
+
+/// Whether the program was asked for something other than its window.
+pub fn wants(args: &[String]) -> bool {
+    let Some(first) = args.first() else {
+        return false;
+    };
+    ["help", "--help", "-h", "version", "--version", "-V"].contains(&first.as_str())
+        || COMMANDS.iter().any(|c| c.name == first)
+        // A mistyped command shouldn't open a window. Files and the toolkit's own options may.
+        || (!first.starts_with("--") && !std::path::Path::new(first).exists() && !crate::files::is_table(first.as_ref()))
+}
+
+pub fn run(args: &[String]) -> u8 {
+    match start(args) {
+        Ok(status) => status,
+        Err(e) => {
+            eprintln!("tables: {e}");
+            2
+        }
+    }
+}
+
+fn start(args: &[String]) -> Done {
+    let first = args[0].as_str();
+    match first {
+        "help" | "--help" | "-h" => {
+            text::out(&match args.get(1) {
+                Some(name) => help(find(name)?),
+                None => overview(),
+            });
+            return Ok(0);
+        }
+        "version" | "--version" | "-V" => {
+            text::out(concat!("tables ", env!("CARGO_PKG_VERSION"), "\n"));
+            return Ok(0);
+        }
+        _ => {}
+    }
+    let command = find(first)?;
+    if args[1..]
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--help" || a == "-h")
+    {
+        text::out(&help(command));
+        return Ok(0);
+    }
+    (command.run)(&Args::read(command, &args[1..])?)
+}
+
+fn find(name: &str) -> Result<&'static Command, String> {
+    COMMANDS
+        .iter()
+        .find(|c| c.name == name)
+        .ok_or_else(|| format!("There is no command {name:?}. `tables help` lists them."))
+}
+
+fn overview() -> String {
+    let mut out = String::from(
+        "Tables: a small, quick spreadsheet.\n\n\
+         tables                   Open the app\n\
+         tables FILE              Open a CSV file in it\n\n",
+    );
+    for c in COMMANDS {
+        out.push_str(&format!("tables {:<17} {}\n", c.name, c.about));
+    }
+    out.push_str(
+        "tables mcp               Serve the app's tables to an agent over MCP\n\n\
+         `tables help COMMAND` says more. FILE is a CSV or TSV file, or @Title for one of the app's own tables.\n",
+    );
+    out
+}
+
+fn help(c: &Command) -> String {
+    let mut out = format!("{}.\n\ntables {} {}\n", c.about, c.name, c.takes);
+    if !c.flags.is_empty() {
+        out.push('\n');
+        let names: Vec<String> = c
+            .flags
+            .iter()
+            .map(|f| format!("--{} {}", f.name, f.value).trim_end().to_string())
+            .collect();
+        let width = names.iter().map(String::len).max().unwrap_or(0);
+        for (f, name) in c.flags.iter().zip(names) {
+            out.push_str(&format!("  {name:<width$}  {}\n", f.about));
+        }
+    }
+    out.push_str("\nExamples:\n");
+    for e in c.examples {
+        out.push_str(&format!("  {e}\n"));
+    }
+    out
+}
+
+/// The first word, which every command on a table needs.
+fn table_word(a: &Args) -> Result<&str, String> {
+    a.words
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| "Which file? Give a CSV file, or @Title for one of the app's tables.".into())
+}
+
+#[cfg(test)]
+mod tests;

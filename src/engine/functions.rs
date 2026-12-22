@@ -817,7 +817,7 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
                     Area::Grid(_) => None,
                 };
                 for ((_, r), v) in area.filled(env) {
-                    if top.is_some_and(|t| env.hidden.contains(&(t + r))) {
+                    if top.is_some_and(|t| env.hidden.contains(t + r)) {
                         continue;
                     }
                     filled += 1;

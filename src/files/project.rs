@@ -153,6 +153,16 @@ fn project_file(dir: &Path) -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// American style and no rates, until something is loaded.
+    pub fn plain() -> Self {
+        Self {
+            locale: Locale::US,
+            currency: Cur::USD,
+            rates: Vec::new(),
+            project: None,
+        }
+    }
+
     /// For files in `dir`, or for the app's own tables. A setting that makes no sense is an
     /// error, so a mistyped one isn't silently ignored.
     pub fn load(dir: Option<&Path>) -> Result<Self, String> {

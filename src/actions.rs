@@ -4,8 +4,10 @@ use rune::{Key, KeyEvent, PopupItem, PopupMenu, Tx};
 
 use crate::app::{App, Clip, Popover};
 use crate::edit::Place;
+use crate::engine::filter::{Filter, Op};
+use crate::engine::schema::{Column, Money};
 use crate::engine::{
-    Cell, Format, HAlign, Pos, Rect, Splice, Style, Tint, Value, col_name, delimited,
+    Cell, Cur, Format, HAlign, Pos, Rect, Splice, Style, Tint, Value, col_name, delimited, locale, value,
 };
 use crate::grid;
 use crate::store::Selection;
@@ -19,11 +21,7 @@ impl App {
     /// Moves the active cell, or the selection's far corner when extending.
     pub fn go(&mut self, step: (i32, i32), extend: bool, tx: &mut Tx) {
         let sel = self.sel();
-        let to = grid::step(
-            self.sheet(),
-            if extend { sel.far } else { sel.active },
-            step,
-        );
+        let to = grid::step(self, if extend { sel.far } else { sel.active }, step);
         self.select(if extend { sel.active } else { to }, to);
         self.tab_from = None;
         grid::reveal(self, to, tx);
@@ -32,14 +30,13 @@ impl App {
     /// Jumps to the end of the run of filled cells, as Command-arrow does.
     fn jump(&mut self, step: (i32, i32), extend: bool, tx: &mut Tx) {
         let sel = self.sel();
-        let sheet = self.sheet();
-        let filled = |p: Pos| !sheet.input(p).is_empty();
+        let filled = |p: Pos| self.calc.values().contains_key(&p);
         let mut p = if extend { sel.far } else { sel.active };
-        let first = grid::step(sheet, p, step);
+        let first = grid::step(self, p, step);
         let within = filled(p) && filled(first);
         p = first;
         loop {
-            let next = grid::step(sheet, p, step);
+            let next = grid::step(self, p, step);
             if next == p || (within && !filled(next)) || (!within && filled(p)) {
                 break;
             }
@@ -74,10 +71,13 @@ impl App {
                 ('n', false) => "new",
                 // A Mac's menu bar has these.
                 #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-                ('o', false) => "import",
+                ('o', false) => "open",
                 #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
                 ('e', true) => "export",
                 ('\\', _) => "sidebar",
+                ('f', _) => "find",
+                ('g', false) => "find-next",
+                ('g', true) => "find-back",
                 _ if tx.text_focused() => return false,
                 ('z', false) => "undo",
                 ('z', true) | ('y', _) => "redo",
@@ -115,6 +115,7 @@ impl App {
             Key::PageUp => self.go((0, -page), shift, tx),
             Key::Home => self.go((-(crate::engine::refs::MAX_COLS as i32), 0), shift, tx),
             Key::Escape if self.popover.is_some() => self.popover = None,
+            Key::Escape if self.find.is_some() => self.close_find(tx),
             Key::Escape => self.clip = None,
             _ => return false,
         }
@@ -128,6 +129,15 @@ impl App {
         match id {
             "sidebar" => {
                 self.sidebar = !self.sidebar;
+                return true;
+            }
+            "find" => {
+                self.commit(tx);
+                self.open_find(tx);
+                return true;
+            }
+            "find-next" | "find-back" if self.find.is_some() => {
+                self.find_next(id == "find-back", tx);
                 return true;
             }
             #[cfg(unix)]
@@ -180,9 +190,10 @@ impl App {
             "right" => self.align(HAlign::Right, tx),
             "auto" => self.format(Format::Auto, tx),
             "number" => self.format(Format::Number, tx),
-            "currency" => self.format(Format::Currency, tx),
+            "currency" => self.money(self.currency(), tx),
             "percent" => self.format(Format::Percent, tx),
             "date" => self.format(Format::Date, tx),
+            "date-time" => self.format(Format::DateTime, tx),
             "text" => self.format(Format::Text, tx),
             "more-decimals" => self.decimals(1, tx),
             "fewer-decimals" => self.decimals(-1, tx),
@@ -208,9 +219,36 @@ impl App {
             }
             "sort-up" | "sort-down" => self.sort(self.sel().active.col, id == "sort-down", tx),
             "header" => self.change(tx, |s| s.header = !s.header),
+            "freeze" => {
+                let n = if self.sheet().freeze > 0 {
+                    0
+                } else {
+                    r.max.col + 1
+                };
+                self.change(tx, |s| s.freeze = n);
+            }
+            "hide-cols" => {
+                self.change(tx, |s| {
+                    (r.min.col..=r.max.col).for_each(|c| s.set_hidden(c, true));
+                });
+                let (row, cols) = (self.sel().active.row, self.sheet().cols());
+                let near = (r.max.col + 1..cols).chain((0..r.min.col).rev());
+                if let Some(c) = near.into_iter().find(|c| !self.sheet().is_hidden(*c)) {
+                    self.select(Pos::new(c, row), Pos::new(c, row));
+                }
+            }
+            "show-cols" => self.change(tx, |s| {
+                (0..s.cols()).for_each(|c| s.set_hidden(c, false));
+            }),
+            "fit-cols" => self.change(tx, |s| {
+                (r.min.col..=r.max.col).for_each(|c| s.reset_width(c));
+            }),
+            "filter-off" => self.change(tx, |s| s.filters = Default::default()),
             "fill-down" => self.fill_edge(true, tx),
             "fill-right" => self.fill_edge(false, tx),
             "copy-csv" => tx.copy(self.csv()),
+            #[cfg(not(target_arch = "wasm32"))]
+            "open" => self.open_dialog(tx),
             #[cfg(not(target_arch = "wasm32"))]
             "import" => self.import(tx),
             #[cfg(not(target_arch = "wasm32"))]
@@ -225,14 +263,104 @@ impl App {
                 let id = self.doc().id.clone();
                 self.delete_doc(&id, tx);
             }
-            _ => match id.split_once(':').map(|(way, col)| (way, col.parse())) {
-                Some((way @ ("sort-up" | "sort-down"), Ok(col))) => {
-                    self.sort(col, way == "sort-down", tx);
-                }
-                _ => return false,
-            },
+            _ => return self.command_on(id, tx),
         }
         true
+    }
+
+    /// Commands that carry what they apply to: `sort-up:2`, `currency:EUR`, `filter:3:paid`.
+    fn command_on(&mut self, id: &str, tx: &mut Tx) -> bool {
+        let Some((way, what)) = id.split_once(':') else {
+            return false;
+        };
+        match (way, what.parse::<u32>()) {
+            ("sort-up" | "sort-down", Ok(col)) => self.sort(col, way == "sort-down", tx),
+            ("unfilter", Ok(col)) => self.change(tx, |s| s.set_filter(col, None)),
+            ("currency", _) => match Cur::new(what) {
+                Some(cur) => self.money(cur, tx),
+                None => return false,
+            },
+            ("filter" | "filter-not", _) => {
+                let Some((Ok(col), value)) = what.split_once(':').map(|(c, v)| (c.parse(), v))
+                else {
+                    return false;
+                };
+                self.filter(col, value, way == "filter-not", tx);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ("set-numbers" | "set-dates" | "set-clock" | "set-currency", _) => {
+                let key = &way["set-".len()..];
+                let to = (what != "system").then_some(what);
+                match crate::files::project::set_user(key, to) {
+                    Ok(()) => self.files_changed(tx),
+                    Err(e) => self.trouble = Some(e),
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The currency totals are shown in.
+    pub fn currency(&self) -> Cur {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.settings.currency;
+        #[cfg(target_arch = "wasm32")]
+        locale::current().currency
+    }
+
+    /// Adds a value to the ones a column shows, or takes it away again.
+    fn filter(&mut self, col: u32, value: &str, not: bool, tx: &mut Tx) {
+        let op = if not { Op::Not } else { Op::Is };
+        let mut f = match self.sheet().filters.get(&col) {
+            Some(f) if f.op == op => f.clone(),
+            _ => Filter {
+                op,
+                values: Vec::new(),
+            },
+        };
+        match f.values.iter().position(|v| v == value) {
+            Some(i) => {
+                f.values.remove(i);
+            }
+            None => f.values.push(value.into()),
+        }
+        let f = (!f.values.is_empty()).then_some(f);
+        self.change(tx, |s| s.set_filter(col, f));
+        // Rows have gone from under the pointer.
+        let active = self.sel().active;
+        if self.calc.hidden().contains(active.row) {
+            let to = grid::step(self, active, (0, 1));
+            self.select(to, to);
+        }
+    }
+
+    /// Changes how the selection shows: whole columns of a file, or its cells.
+    fn show_as(
+        &mut self,
+        tx: &mut Tx,
+        columns: impl Fn(&mut Column),
+        cells: impl Fn(&mut Style),
+    ) {
+        let r = self.sel().rect();
+        self.change(tx, |s| {
+            if !s.set_columns(r, columns) {
+                s.restyle(r, cells);
+            }
+        });
+        if self.sheet().file.is_some() {
+            self.refit = true;
+            self.recalc();
+        }
+    }
+
+    fn money(&mut self, cur: Cur, tx: &mut Tx) {
+        let r = self.sel().rect();
+        self.change(tx, |s| s.set_currency(r, cur));
+        if self.sheet().file.is_some() {
+            self.refit = true;
+            self.recalc();
+        }
     }
 
     /// The active cell's style, which the toolbar shows.
@@ -259,10 +387,28 @@ impl App {
     }
 
     fn format(&mut self, format: Format, tx: &mut Tx) {
-        self.restyle(tx, move |st| {
-            st.format = format;
-            st.decimals = None;
-        });
+        self.show_as(
+            tx,
+            |c| {
+                c.format = format;
+                c.decimals = None;
+                c.money = Money::None;
+            },
+            |st| {
+                st.format = format;
+                st.decimals = None;
+                st.currency = None;
+            },
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        if format == Format::Auto && self.sheet().file.is_some() {
+            // What the file itself suggests, as when it was opened.
+            let r = self.sel().rect();
+            let i = self.open;
+            crate::files::automatic(&mut self.docs[i].sheet, r.min.col..=r.max.col);
+            self.refit = true;
+            self.recalc();
+        }
     }
 
     pub fn tint(&mut self, fill: bool, tint: Option<Tint>, tx: &mut Tx) {
@@ -281,10 +427,14 @@ impl App {
         // Step from what the active cell shows now.
         let shown = self.calc.display(self.sheet(), self.sel().active);
         let places = shown
-            .split_once('.')
+            .split_once(locale::current().decimal)
             .map_or(0, |(_, f)| f.bytes().take_while(u8::is_ascii_digit).count());
         let next = (places as i8 + by).clamp(0, 10) as u8;
-        self.restyle(tx, move |st| st.decimals = Some(next));
+        self.show_as(
+            tx,
+            |c| c.decimals = Some(next),
+            |st| st.decimals = Some(next),
+        );
     }
 
     /// Sorts the selected rows by one of their columns, or the rows around a single cell.
@@ -353,7 +503,12 @@ impl App {
             return;
         }
         let at = self.sel().active;
-        let number = |row: u32| matches!(self.calc.value(Pos::new(at.col, row)), Value::Num(_));
+        let number = |row: u32| {
+            matches!(
+                self.calc.value(Pos::new(at.col, row)),
+                Value::Num(_) | Value::Money(..)
+            )
+        };
         let mut top = at.row;
         while top > 0 && number(top - 1) {
             top -= 1;
@@ -432,7 +587,11 @@ impl App {
             });
             dst
         } else {
-            let rows = delimited::read(text, '\t');
+            let style = locale::current();
+            let rows: Vec<Vec<String>> = delimited::read(text, '\t')
+                .into_iter()
+                .map(|r| r.iter().map(|s| value::typed(s, &style)).collect())
+                .collect();
             let w = rows.iter().map(Vec::len).max().unwrap_or(1) as u32;
             // One copied value fills the whole selection.
             let single = rows.len() == 1 && w == 1;
@@ -474,38 +633,34 @@ impl App {
         delimited::write((0..rows).map(row), ',')
     }
 
+    /// Shows a CSV file, which edits then go to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_dialog(&mut self, tx: &mut Tx) {
+        tx.open_file(csv_files("Open File"), |s: &mut Self, picked, tx| {
+            let Ok(Some(path)) = picked else { return };
+            if let Err(e) = s.open_file(&path, tx) {
+                s.trouble = Some(e);
+            }
+        });
+    }
+
+    /// Makes a table of the app's own from a CSV file, which is left alone from then on.
     #[cfg(not(target_arch = "wasm32"))]
     fn import(&mut self, tx: &mut Tx) {
-        let options = rune::FileDialogOptions {
-            title: "Import CSV".into(),
-            filters: vec![(
-                "Tables".into(),
-                vec!["csv".into(), "tsv".into(), "txt".into()],
-            )],
-            ..Default::default()
-        };
-        tx.open_file(options, |s: &mut Self, picked, tx| {
+        tx.open_file(csv_files("Import a Copy"), |s: &mut Self, picked, tx| {
             let Ok(Some(path)) = picked else { return };
-            let Ok(text) = std::fs::read(&path) else {
-                return;
-            };
-            let text = String::from_utf8_lossy(&text);
-            let sep = if path.extension().is_some_and(|e| e == "csv") {
-                ','
-            } else {
-                '\t'
-            };
-            let mut sheet = crate::engine::Sheet::default();
-            for (r, row) in delimited::read(&text, sep).iter().enumerate() {
-                for (c, input) in row.iter().enumerate().filter(|(_, i)| !i.is_empty()) {
-                    sheet.enter(Pos::new(c as u32, r as u32), input);
+            let (table, sheet) = match crate::files::Table::open(&path) {
+                Ok(read) => read,
+                Err(e) => {
+                    s.trouble = Some(e);
+                    return;
                 }
-            }
-            sheet.header = true;
-            let title = path
-                .file_stem()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            s.new_doc(&title, sheet, tx);
+            };
+            let mut calc = crate::engine::Calc::default();
+            calc.run(&sheet, crate::app::now_serial());
+            let title = table.title();
+            let title = title.rsplit_once('.').map_or(title.as_str(), |(t, _)| t);
+            s.new_doc(title, crate::open::detached(&sheet, &calc), tx);
         });
     }
 
@@ -529,6 +684,16 @@ impl App {
                 tx.announce(format!("Couldn’t export: {e}"), rune::LiveRegion::Assertive);
             }
         });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn csv_files(title: &str) -> rune::FileDialogOptions {
+    let kinds = ["csv", "tsv", "tab", "psv", "txt"];
+    rune::FileDialogOptions {
+        title: title.into(),
+        filters: vec![("Tables".into(), kinds.map(Into::into).to_vec())],
+        ..Default::default()
     }
 }
 
@@ -579,6 +744,11 @@ pub fn cell_menu(app: &App) -> PopupMenu {
     } else {
         format!("Delete {} Columns", r.cols())
     };
+    let hide = if r.cols() == 1 {
+        "Hide Column".into()
+    } else {
+        format!("Hide {} Columns", r.cols())
+    };
     let m = add(
         PopupMenu::new(),
         &[
@@ -593,8 +763,12 @@ pub fn cell_menu(app: &App) -> PopupMenu {
             ("", ""),
         ],
     );
+    let c = app.sel().active.col;
+    let m = add_sorts(m, app).submenu("Filter", filter_menu(app, c));
+    let m = add(m, &[("", ""), ("hide-cols", &hide)]);
+    let m = add_columns(m, app);
     add(
-        add_sorts(m, app),
+        m,
         &[
             ("", ""),
             ("clear", "Clear Contents"),
@@ -611,13 +785,166 @@ pub fn format_menu(app: &App) -> PopupMenu {
     PopupMenu::new()
         .item(item("auto", "Automatic", Format::Auto))
         .item(item("number", "Number", Format::Number))
-        .item(item("currency", "Currency", Format::Currency))
+        .submenu("Currency", currency_menu(app))
         .item(item("percent", "Percent", Format::Percent))
         .item(item("date", "Date", Format::Date))
+        .item(item("date-time", "Date and Time", Format::DateTime))
         .item(item("text", "Plain Text", Format::Text))
         .separator()
         .item(PopupItem::new("more-decimals", "More Decimals"))
         .item(PopupItem::new("fewer-decimals", "Fewer Decimals"))
+}
+
+/// The currencies to choose from: the ones at hand first, then the ones used most.
+fn currency_menu(app: &App) -> PopupMenu {
+    const COMMON: [&str; 14] = [
+        "EUR", "USD", "GBP", "CHF", "JPY", "CNY", "CAD", "AUD", "SEK", "NOK", "DKK", "PLN", "INR",
+        "BRL",
+    ];
+    let now = app.calc.value(app.sel().active).currency();
+    let mut near = vec![app.currency()];
+    for (_, c) in app.calc.values().iter().take(5_000) {
+        if let Some(cur) = c.value.currency()
+            && !near.contains(&cur)
+        {
+            near.push(cur);
+        }
+    }
+    let common = COMMON.iter().filter_map(|c| Cur::new(c));
+    let common: Vec<Cur> = common.filter(|c| !near.contains(c)).collect();
+    let item = |cur: &Cur| {
+        let title = match cur.symbol() {
+            Some(s) => format!("{cur}  {s}"),
+            None => cur.to_string(),
+        };
+        PopupItem::new(format!("currency:{cur}"), title).checked(now == Some(*cur))
+    };
+    PopupMenu::new()
+        .items(near.iter().map(item))
+        .separator()
+        .items(common.iter().map(item))
+}
+
+/// What a column's filter can show: its values, or for many of them the ones like the active cell.
+pub fn filter_menu(app: &App, col: u32) -> PopupMenu {
+    const MOST: usize = 30;
+    let sheet = app.sheet();
+    let filter = sheet.filters.get(&col);
+    let mut m = PopupMenu::new();
+    // A value as filters keep it, and as the column shows it.
+    let both = |row: u32| {
+        let p = Pos::new(col, row);
+        let kept = match app.calc.value(p) {
+            Value::Text(s) => s.to_string(),
+            _ if sheet.input(p).starts_with('=') => app.calc.plain(p),
+            _ => sheet.input(p).to_string(),
+        };
+        (kept, app.calc.display(sheet, p))
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in u32::from(sheet.header)..sheet.data().1 {
+        let (kept, shown) = both(row);
+        if seen.insert(kept.clone()) {
+            found.push((kept, shown));
+        }
+        if found.len() > MOST {
+            break;
+        }
+    }
+    let title = |s: &str| {
+        if s.trim().is_empty() {
+            return "(Empty)".to_string();
+        }
+        let short: String = s.chars().take(40).collect();
+        if short.len() < s.len() {
+            format!("{short}…")
+        } else {
+            short
+        }
+    };
+    if found.len() <= MOST {
+        found.sort_by_key(|(_, shown)| shown.to_lowercase());
+        m = m.items(found.iter().map(|(kept, shown)| {
+            let on = filter.is_some_and(|f| f.op == Op::Is && f.values.contains(kept));
+            PopupItem::new(format!("filter:{col}:{kept}"), title(shown)).checked(on)
+        }));
+    } else {
+        let row = app.sel().active.row;
+        if row >= u32::from(sheet.header) && row < sheet.data().1 {
+            let (kept, shown) = both(row);
+            let shown = title(&shown);
+            m = m
+                .item(PopupItem::new(format!("filter:{col}:{kept}"), format!("Only “{shown}”")))
+                .item(PopupItem::new(
+                    format!("filter-not:{col}:{kept}"),
+                    format!("All but “{shown}”"),
+                ));
+        }
+    }
+    m = m.separator().item(
+        PopupItem::new(format!("unfilter:{col}"), "Show All").enabled(filter.is_some()),
+    );
+    if sheet.filters.len() > 1 {
+        m = m.item(PopupItem::new("filter-off", "Clear Every Filter"));
+    }
+    m
+}
+
+/// Commands on whole columns that only sometimes apply.
+fn add_columns(mut m: PopupMenu, app: &App) -> PopupMenu {
+    let sheet = app.sheet();
+    if (0..sheet.cols()).any(|c| sheet.is_hidden(c)) {
+        m = m.item(PopupItem::new("show-cols", "Show Hidden Columns"));
+    }
+    m = m.item(PopupItem::new("fit-cols", "Fit Column Width"));
+    let title = match (sheet.freeze, app.sel().rect().max.col) {
+        (0, 0) => "Keep Column A in View".into(),
+        (0, c) => format!("Keep Columns A–{} in View", col_name(c)),
+        (1, _) => "Keep Column A in View".into(),
+        (n, _) => format!("Keep Columns A–{} in View", col_name(n - 1)),
+    };
+    m.item(PopupItem::new("freeze", title).checked(sheet.freeze > 0))
+}
+
+/// How numbers, dates and totals read, here and in the command line.
+#[cfg(not(target_arch = "wasm32"))]
+fn style_menu(app: &App) -> PopupMenu {
+    let now = locale::current();
+    let pick = |key: &'static str, options: &[(&str, &str)], on: &str| {
+        let items = options
+            .iter()
+            .map(|(id, title)| {
+                PopupItem::new(format!("set-{key}:{id}"), *title).checked(*id == on)
+            })
+            .collect::<Vec<_>>();
+        PopupMenu::new()
+            .items(items)
+            .separator()
+            .item(PopupItem::new(format!("set-{key}:system"), "As the System Does"))
+    };
+    let numbers = ["1,234.56", "1.234,56", "1 234,56", "1’234.56"].map(|s| (s, s));
+    let dates = locale::DATE_SAMPLES.map(|(s, _)| (s, s));
+    let clocks = [("12", "2:30 PM"), ("24", "14:30")];
+    let currencies: Vec<String> = ["EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "PLN"]
+        .map(String::from)
+        .into_iter()
+        .chain([app.currency().to_string()])
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let currencies: Vec<(&str, &str)> = currencies.iter().map(|c| (&**c, &**c)).collect();
+    PopupMenu::new()
+        .submenu("Numbers", pick("numbers", &numbers, &now.number_sample()))
+        .submenu("Dates", pick("dates", &dates, now.date_sample()))
+        .submenu(
+            "Clock",
+            pick("clock", &clocks, if now.clock24 { "24" } else { "12" }),
+        )
+        .submenu(
+            "Totals In",
+            pick("currency", &currencies, app.currency().code()),
+        )
 }
 
 pub fn total_menu() -> PopupMenu {
@@ -635,15 +962,27 @@ pub fn total_menu() -> PopupMenu {
 
 pub fn more_menu(app: &App) -> PopupMenu {
     let m = PopupMenu::new()
-        .item(PopupItem::new("header", "Keep First Row in View").checked(app.sheet().header))
+        .item(PopupItem::new("header", "Keep First Row in View").checked(app.sheet().header));
+    let m = add_columns(m, app).separator();
+    let m = add_sorts(m, app)
+        .submenu("Filter", filter_menu(app, app.sel().active.col))
+        .item(PopupItem::new("find", "Find in Table"))
         .separator();
-    let m = add_sorts(m, app).separator();
     #[cfg(not(target_arch = "wasm32"))]
     let m = m
-        .item(PopupItem::new("import", "Import CSV…"))
-        .item(PopupItem::new("export", "Export CSV…"));
-    m.item(PopupItem::new("copy-csv", "Copy Table as CSV"))
+        .submenu("Numbers and Dates", style_menu(app))
         .separator()
-        .item(PopupItem::new("duplicate", "Duplicate Table"))
+        .item(PopupItem::new("open", "Open File…"))
+        .item(PopupItem::new("import", "Import a Copy…"))
+        .item(PopupItem::new("export", "Export CSV…"));
+    let m = m
+        .item(PopupItem::new("copy-csv", "Copy Table as CSV"))
+        .separator();
+    if app.doc().is_file() {
+        return m
+            .item(PopupItem::new("duplicate", "Copy into Tables"))
+            .item(PopupItem::new("delete", "Close File"));
+    }
+    m.item(PopupItem::new("duplicate", "Duplicate Table"))
         .item(PopupItem::new("delete", "Delete Table").destructive(true))
 }

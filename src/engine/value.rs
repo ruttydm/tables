@@ -60,7 +60,7 @@ impl ErrorKind {
         match self {
             Self::Div0 => "This formula divides by zero.",
             Self::Value => "A value in this formula is the wrong type.",
-            Self::Ref => "This formula refers to a cell that no longer exists.",
+            Self::Ref => "This formula refers to a cell or a table that isn’t there.",
             Self::Name => "This formula uses a name Tables doesn’t know.",
             Self::Num => "This formula’s result isn’t a valid number.",
             Self::NA => "No match was found.",

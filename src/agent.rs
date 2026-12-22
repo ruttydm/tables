@@ -343,8 +343,8 @@ fn with_results<T>(app: &App, i: usize, f: impl FnOnce(&Sheet, &Calc) -> T) -> T
     if i == app.open {
         return f(sheet, &app.calc);
     }
-    let mut calc = Calc::default();
-    calc.run(sheet, now_serial());
+    #[cfg(not(target_arch = "wasm32"))]
+    let calc = app.results(i);
     f(sheet, &calc)
 }
 

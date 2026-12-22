@@ -42,12 +42,11 @@ impl Library {
         self.read.borrow_mut().clear();
     }
 
-    /// Whether a file some formula has read is different now.
-    pub fn is_stale(&self) -> bool {
-        self.read
-            .borrow()
-            .values()
-            .any(|r| r.from.iter().any(|(f, s)| stamp(f) != *s))
+    /// The files formulas have read.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let read = self.read.borrow();
+        let all = read.values().flat_map(|r| r.from.iter());
+        all.map(|(f, _)| f.clone()).collect()
     }
 
     pub fn forget(&self) {

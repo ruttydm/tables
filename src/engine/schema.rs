@@ -234,7 +234,9 @@ pub fn infer<'a>(
         .collect();
     for (c, column) in &mut out {
         let heading = &headings[*c as usize];
-        if !matches!(column.format, Format::Auto | Format::Number) || !column.number() {
+        // A column with nothing in it yet is what its heading says it will be.
+        let empty = || (0..rows).all(|r| cell(r, *c).trim().is_empty());
+        if !(column.number() || (*column == Column::default() && empty())) {
             continue;
         }
         column.money = if let Some(cur) = money::in_heading(heading) {
