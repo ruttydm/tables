@@ -72,6 +72,11 @@ impl App {
         if let Key::Command(c) = &ev.key {
             let id = match (c, shift) {
                 ('n', false) => "new",
+                // A Mac's menu bar has these.
+                #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+                ('o', false) => "import",
+                #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+                ('e', true) => "export",
                 ('\\', _) => "sidebar",
                 _ if tx.text_focused() => return false,
                 ('z', false) => "undo",

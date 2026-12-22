@@ -22,6 +22,24 @@ Tables is written in Rust with [Rune](https://github.com/anomalyco/rune).
 
 [Download Tables](https://github.com/taylorotwell/tables/releases/latest/download/Tables.zip), unzip it, and move it to your Applications folder. It requires a Mac with Apple silicon.
 
+## Omarchy
+
+This fork also runs on Linux, and on [Omarchy](https://omarchy.org) it takes on the desktop's look: the current theme's colours, the system font, and square or rounded corners to match your windows. Switching themes recolours the open window.
+
+<p align="center"><img src="assets/screenshot-omarchy.png" width="750" alt="Tables on Omarchy, in the Ethereal theme"></p>
+
+```bash
+git clone https://github.com/ruttydm/tables && cd tables && scripts/omarchy.sh
+```
+
+That builds Tables, puts it in `~/.local/bin`, and adds it to the launcher. It needs Rust. Run it again to update, or with `--remove` to uninstall; your tables are kept.
+
+To add it to Claude Code there:
+
+```bash
+claude mcp add --scope user tables -- ~/.local/bin/tables mcp
+```
+
 ## Connecting Your Agents
 
 Tables speaks [MCP](https://modelcontextprotocol.io), so an agent can read, create and edit your tables while you watch. Command-Z takes back an agent's edits one step at a time, and agents can't delete a table.

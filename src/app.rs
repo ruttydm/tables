@@ -81,6 +81,8 @@ pub struct App {
     /// The rows and columns currently drawn.
     pub band: Band,
     pub prefs: Prefs,
+    /// The desktop's theme, where the window follows one.
+    pub desktop: Option<crate::palette::Palette>,
     #[cfg(not(target_arch = "wasm32"))]
     pub link: crate::sync::Link,
     #[cfg(unix)]
@@ -106,7 +108,13 @@ pub fn now_serial() -> f64 {
 
 impl App {
     pub fn launch() -> Self {
-        Self::with(Prefs::open(APP_ID))
+        #[cfg(not(target_os = "linux"))]
+        return Self::with(Prefs::open(APP_ID));
+        #[cfg(target_os = "linux")]
+        Self {
+            desktop: crate::omarchy::palette(),
+            ..Self::with(Prefs::open(APP_ID))
+        }
     }
 
     pub fn with(prefs: Prefs) -> Self {
@@ -141,6 +149,7 @@ impl App {
             viewport: [0.0, 0.0, 900.0, 700.0],
             band: Band::default(),
             prefs,
+            desktop: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
             #[cfg(unix)]
