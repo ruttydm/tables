@@ -8,9 +8,9 @@ use rune::{
 use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 
 use crate::actions;
-use crate::app::{App, Popover, now_ms};
+use crate::app::{App, Popover, now_ms, now_serial};
 use crate::edit::Place;
-use crate::engine::{Format, HAlign, Pos, Tint, Value, date, value};
+use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, value};
 use crate::grid;
 use crate::store::Doc;
 use crate::swipe;
@@ -338,7 +338,7 @@ fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
     };
     let title = if title.is_empty() { "Untitled" } else { title };
     let (id, menu_id) = (d.id.clone(), d.id.clone());
-    let preview = preview(d);
+    let preview = preview(app, d, open);
     let e = col()
         .key(format!("table-{}", d.id))
         .role("button")
@@ -389,7 +389,7 @@ fn entry(app: &App, t: &Theme, d: &Doc, open: bool, today: f64) -> El {
                 .child(
                     text(preview)
                         .font(font(12.0, 400.0))
-                        .color(t.muted)
+                        .color(if open { t.secondary } else { t.muted })
                         .truncate()
                         .grow(1.0),
                 ),
@@ -415,15 +415,15 @@ fn swipeable(app: &App, t: &Theme, d: &Doc, row_el: El) -> El {
             .role("button")
             .label(name.to_string())
             .help(name.to_string())
-            .grow(1.0)
-            .h_full()
+            .w(swipe::CIRCLE)
+            .h(swipe::CIRCLE)
             .center()
-            .radius(t.r(8.0))
+            .radius(t.r(swipe::CIRCLE / 2.0))
             .fill(Color::srgb(face))
             .press(Color::srgba(0x0000_0026))
-            .child(icon(glyph, 19.0).color(Color::srgb(0xFF_FFFF)))
+            .child(icon(glyph, 16.0).color(Color::srgb(0xFF_FFFF)))
             .on_press(move |s: &mut App, tx: &mut Tx| act(s, &id, tx));
-        row().w(swipe::BUTTON_W).h_full().pl(4.0).child(face)
+        row().w(swipe::BUTTON_W).h_full().center().child(face)
     };
     let mut buttons = row()
         .absolute(ENTRY_W, 0.0)
@@ -450,8 +450,8 @@ fn swipeable(app: &App, t: &Theme, d: &Doc, row_el: El) -> El {
 }
 
 /// The first words in a table, under its title in the list.
-fn preview(d: &Doc) -> String {
-    let words = grid_words(d);
+fn preview(app: &App, d: &Doc, open: bool) -> String {
+    let words = grid_words(app, d, open);
     if words.is_empty() {
         "Empty table".into()
     } else {
@@ -459,12 +459,34 @@ fn preview(d: &Doc) -> String {
     }
 }
 
-fn grid_words(d: &Doc) -> Vec<&str> {
-    let first = u32::from(d.sheet.header);
-    let used = d.sheet.used();
-    (first..used.1.min(first + 8))
-        .map(|r| d.sheet.input(Pos::new(0, r)))
-        .filter(|s| !s.is_empty() && !s.starts_with('='))
+/// What the first cells of column A show, formulas included.
+fn grid_words(app: &App, d: &Doc, open: bool) -> Vec<String> {
+    let sheet = &d.sheet;
+    let first = u32::from(sheet.header);
+    let cells: Vec<Pos> = (first..sheet.used().1.min(first + 8))
+        .map(|r| Pos::new(0, r))
+        .collect();
+    // Only the open table has results; another needs its own only when formulas fill column A.
+    let own;
+    let calc = if open {
+        Some(&app.calc)
+    } else if cells
+        .iter()
+        .any(|p| sheet.cell(*p).is_some_and(Cell::is_formula))
+    {
+        own = {
+            let mut c = Calc::default();
+            c.run(sheet, now_serial());
+            c
+        };
+        Some(&own)
+    } else {
+        None
+    };
+    cells
+        .into_iter()
+        .map(|p| calc.map_or_else(|| sheet.input(p).to_string(), |c| c.display(sheet, p)))
+        .filter(|s| !s.trim().is_empty())
         .take(3)
         .collect()
 }

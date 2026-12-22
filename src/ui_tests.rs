@@ -396,6 +396,24 @@ fn renaming_updates_the_list_and_search_finds_it_by_its_cells() {
 }
 
 #[test]
+fn the_list_previews_what_formulas_in_the_first_column_show() {
+    let mut w = Window::blank();
+    w.keys("=C1\t\tBench press\n");
+    let id = w.rt.state.docs[0].id.clone();
+    let label = |w: &Window| {
+        w.rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("table-{id}")))
+            .and_then(|e| e.label)
+            .unwrap()
+    };
+    assert_eq!(label(&w), "Untitled, Bench press");
+    // Off screen, the table has no results of its own until it's opened.
+    w.click("table-budget");
+    assert_eq!(label(&w), "Untitled, Bench press");
+}
+
+#[test]
 fn a_saved_table_opens_as_it_was() {
     let mut prefs = Prefs::memory();
     let mut w = Window::open();
