@@ -192,7 +192,7 @@ fn set_changes_one_cell_and_asks_before_many() {
     assert!(d.fails(&["set", "p.csv", "amount=1"]).contains("--where"));
     // An amount in another currency says so in the row's currency column.
     d.ok(&["set", "p.csv", "amount=USD 7", "--where", "name=Beta"]);
-    assert_eq!(d.get("p.csv"), before.replace("GBP,8.00", "USD,7"));
+    assert_eq!(d.get("p.csv"), before.replace("GBP,8.00", "USD,7.00"));
 }
 
 #[test]

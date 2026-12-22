@@ -49,12 +49,19 @@ fn has_header(csv: &Csv) -> bool {
         return true;
     }
     let first = csv.row(0);
-    let filled: Vec<&String> = first.iter().filter(|c| !c.trim().is_empty()).collect();
-    let numbers = filled
-        .iter()
-        .filter(|c| !matches!(parse_literal(c).0, Value::Text(_)))
-        .count();
-    !filled.is_empty() && numbers * 2 < filled.len()
+    let next = if csv.rows() > 1 { csv.row(1) } else { Vec::new() };
+    // Years name columns too, unless more of them follow.
+    let year = |s: &str| {
+        let s = s.trim();
+        s.len() == 4 && s.parse::<u32>().is_ok_and(|n| (1900..2100).contains(&n))
+    };
+    let (mut filled, mut numbers) = (0, 0);
+    for (i, c) in first.iter().enumerate().filter(|(_, c)| !c.trim().is_empty()) {
+        let heading = year(c) && !next.get(i).is_some_and(|n| year(n));
+        filled += 1;
+        numbers += usize::from(!heading && !matches!(parse_literal(c).0, Value::Text(_)));
+    }
+    filled > 0 && numbers * 2 < filled
 }
 
 fn infer(sheet: &Sheet, cols: u32, rows: u32, semicolons: bool) -> BTreeMap<u32, Column> {

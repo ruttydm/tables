@@ -252,3 +252,13 @@ fn files_given_come_back_byte_for_byte() {
     }
     println!("{n} files unchanged");
 }
+
+#[test]
+fn years_can_name_columns() {
+    let head = |s: &str| has_header(&Csv::read(s.as_bytes(), None).unwrap());
+    assert!(head("region,2024,2025,2026\nNorth,12,14,9\n"));
+    assert!(head(",BJ2021/22,2023,2024\nRevenue,1,2,3\n"));
+    assert!(head("film,year\nAmelie,2001\n"));
+    assert!(!head("Amelie,2001\nDelicatessen,1991\n"));
+    assert!(!head("2024,5,6\n2025,7,8\n"));
+}

@@ -261,9 +261,38 @@ impl Column {
     }
 }
 
-/// The currency column for an amount: `fee_currency` for `fee`, or the plain `currency`.
+/// Words for the row itself, so `transaction_currency` is what its plain amounts are in.
+const OWN: &[&str] = &[
+    "transaction",
+    "account",
+    "native",
+    "local",
+    "booking",
+    "booked",
+    "statement",
+    "document",
+    "doc",
+    "invoice",
+    "payment",
+    "payout",
+    "mutation",
+];
+
+/// Words for amounts in some other currency than the row's, which needs a column that says so.
+const OTHER: &[&str] = &[
+    "exchange",
+    "exchanged",
+    "converted",
+    "target",
+    "counter",
+    "quote",
+];
+
+/// The currency column for an amount: `fee_currency` for `fee`, the plain `currency`, or the
+/// row's own, `transaction_currency`.
 fn nearest(heading: &str, at: u32, headings: &[String], codes: &[u32]) -> Option<u32> {
     let own = money::words(heading);
+    let has = |list: &[&str]| own.iter().any(|w| list.contains(&w.as_str()));
     let rest = |c: u32| -> Vec<String> {
         money::words(&headings[c as usize])
             .into_iter()
@@ -276,11 +305,16 @@ fn nearest(heading: &str, at: u32, headings: &[String], codes: &[u32]) -> Option
         .filter_map(|c| {
             let words = rest(c);
             let shared = words.iter().filter(|w| own.contains(w)).count();
+            let plain = words.is_empty() && !has(OTHER);
+            // A price is in the currency of the thing, which isn't always the account's.
+            let row = words.iter().all(|w| OWN.contains(&w.as_str()))
+                && !has(OTHER)
+                && !has(&["price", "original"]);
             // One about something else, such as `target_currency`, isn't this amount's.
-            (words.is_empty() || shared > 0).then_some((c, shared))
+            (shared > 0 || plain || row).then_some((c, shared, plain))
         })
-        .min_by_key(|(c, shared)| (std::cmp::Reverse(*shared), c.abs_diff(at)))
-        .map(|(c, _)| c)
+        .min_by_key(|(c, shared, plain)| (std::cmp::Reverse(*shared), !plain, c.abs_diff(at)))
+        .map(|(c, ..)| c)
 }
 
 /// What most of a column's cells are. A stray `n/a` doesn't turn numbers into text.
@@ -400,6 +434,40 @@ mod tests {
         assert_eq!(c[&3].money, Money::Is(Cur::EUR));
         assert_eq!(c[&4].money, Money::None);
         assert_eq!(c[&5].money, Money::From(6));
+    }
+
+    #[test]
+    fn a_rows_own_currency_isnt_taken_for_another_amounts() {
+        let from = |headings: &[&str]| -> Vec<Money> {
+            let mut row = vec!["5"; headings.len()];
+            for (i, h) in headings.iter().enumerate() {
+                if money::is_currency_heading(h) {
+                    row[i] = "USD";
+                }
+            }
+            look(headings, &[&row], false)
+                .values()
+                .map(|c| c.money)
+                .collect()
+        };
+        use Money::{From, None};
+        assert_eq!(
+            from(&[
+                "transaction_currency",
+                "original_currency",
+                "signed_amount",
+                "original_amount"
+            ]),
+            [None, None, From(0), From(1)]
+        );
+        assert_eq!(
+            from(&["currency", "account_currency", "amount", "exchange_to_amount"]),
+            [None, None, From(0), None]
+        );
+        assert_eq!(
+            from(&["account_currency", "open_price", "target_currency", "fee"]),
+            [None, None, None, From(0)]
+        );
     }
 
     #[test]
