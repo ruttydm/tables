@@ -520,9 +520,8 @@ impl Env<'_> {
                         .unwrap_or(Auto)
                 };
                 match name.as_str() {
-                    "SUM" | "AVERAGE" | "MIN" | "MAX" | "MEDIAN" | "MODE" | "IFERROR" | "IFNA" => {
-                        first(0, args.len())
-                    }
+                    "SUM" | "AVERAGE" | "MIN" | "MAX" | "MEDIAN" | "MODE" | "IFERROR" | "IFNA"
+                    | "VSTACK" | "HSTACK" => first(0, args.len()),
                     "FILTER" | "UNIQUE" | "SORT" | "TAKE" | "DROP" | "TRANSPOSE" | "SORTBY"
                     | "PERCENTILE" | "QUARTILE" | "MROUND" => first(0, 1),
                     "LET" => first(args.len().saturating_sub(1), args.len()),

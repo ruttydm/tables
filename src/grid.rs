@@ -139,8 +139,7 @@ fn lines(s: &str, room: f32, bold: bool, size: f32) -> Vec<String> {
 /// The lines a cell's text takes, when its column lets it take several.
 fn wrapped(app: &App, p: Pos) -> Option<Vec<String>> {
     let sheet = app.sheet();
-    let data = u32::from(sheet.header)..sheet.data().1;
-    if !sheet.look.wraps(p.col) || !data.contains(&p.row) || sheet.is_hidden(p.col) {
+    if !sheet.look.wraps(p.col) || p.row < u32::from(sheet.header) || sheet.is_hidden(p.col) {
         return None;
     }
     let Value::Text(s) = app.calc.value(p) else {
@@ -158,7 +157,7 @@ pub fn measure(app: &mut App) {
     let mut found: std::collections::BTreeMap<u32, (f32, bool)> = (app.calc.top.tall.iter())
         .map(|(row, h)| (*row, (*h, false)))
         .collect();
-    let end = sheet.data().1;
+    let end = app.calc.extent(sheet).1;
     for col in (sheet.look.columns.iter())
         .filter(|(_, k)| k.wrap)
         .map(|(c, _)| *c)
@@ -1011,6 +1010,12 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
     } else {
         width(&shown)
     };
+    let high = line_height(app, p.row);
+    if app.is_link(p)
+        && let Some(lead) = app.lead(p)
+    {
+        return link(t, p, lead, [x, y, w, high]);
+    }
     let room = w - 2.0 * PAD;
     let (mut x, mut w) = (x, w);
     if let Value::Num(_) | Value::Money(..) = value {
@@ -1061,12 +1066,6 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
             _ => t.text,
         },
     };
-    let high = line_height(app, p.row);
-    if app.is_link(p)
-        && let Some(lead) = app.lead(p)
-    {
-        return link(t, p, lead, [x, y, w, high]);
-    }
     if let (Some(k), Value::Text(s)) = (dress, value)
         && k.show == Some(Show::Badges)
         && !heading

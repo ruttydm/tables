@@ -1118,6 +1118,14 @@ date,client,currency,amount,paid
             .update(|app, tx| app.change(tx, |s| s.set_width(1, 600.0)));
         d.w.frames(2);
         assert!(y(&d, 3) < before);
+        // Totals under the data have notes too.
+        let high = |d: &Desk| y(d, 8) - y(d, 7);
+        let one = high(&d);
+        d.w.rt.update(|app, tx| {
+            app.change(tx, |s| s.enter(pos("B8"), &"word ".repeat(60)));
+        });
+        d.w.frames(2);
+        assert!(high(&d) > one);
     }
 
     #[test]

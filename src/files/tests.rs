@@ -291,15 +291,18 @@ fn dates_from_other_files_stay_dates() {
     dir.put(
         "p.view.toml",
         "[[card]]\nlabel = \"Last\"\nvalue = \"=MAX(h.csv!date)\"\n\n\
-         [[chart]]\ntitle = \"Over time\"\nkind = \"line\"\nlabels = \"=h.csv!date\"\nvalues = [\"=h.csv!worth\"]\n\n\
+         [[chart]]\ntitle = \"Over time\"\nkind = \"line\"\nlabels = \"=VSTACK(h.csv!date,DATE(2026,12,5))\"\nvalues = [\"=VSTACK(h.csv!worth,9)\"]\n\n\
          [cells]\nH1 = \"=h.csv!A2\"\n",
     );
     let (t, s) = Table::open(&path).unwrap();
     let calc = run(&t, &s);
     assert_eq!(calc.display(&s, at(7, 0)), "Oct 5, 2026");
     assert_eq!(calc.top.cards[0].value.shown(None, false), "Nov 5, 2026");
-    assert_eq!(calc.top.plots[0].labels, ["Oct 5, 2026", "Nov 5, 2026"]);
-    assert_eq!(calc.top.plots[0].at.len(), 2);
+    assert_eq!(
+        calc.top.plots[0].labels,
+        ["Oct 5, 2026", "Nov 5, 2026", "Dec 5, 2026"]
+    );
+    assert_eq!(calc.top.plots[0].at.len(), 3);
 }
 
 /// Every CSV file named in `TABLES_CHECK`, a list of paths, opens and saves unchanged.
