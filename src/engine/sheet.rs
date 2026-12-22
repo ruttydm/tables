@@ -403,6 +403,26 @@ impl Sheet {
         Computed { value, format }
     }
 
+    /// How a formula's number shows: as its column does, when that was chosen or when the formula
+    /// doesn't say. Rows under the data don't follow their column.
+    fn result_format(&self, p: Pos, value: &Value, inferred: Format) -> Format {
+        let of_data = self.file.is_some_and(|(_, rows)| p.row > 0 && p.row < rows);
+        match self.columns.get(&p.col) {
+            Some(c)
+                if of_data
+                    && matches!(value, Value::Num(_))
+                    && matches!(
+                        c.format,
+                        Format::Number | Format::Percent | Format::Date | Format::DateTime
+                    )
+                    && (c.chosen || inferred == Format::Auto) =>
+            {
+                c.format
+            }
+            _ => inferred,
+        }
+    }
+
     pub fn widths(&self) -> &BTreeMap<u32, f32> {
         &self.widths
     }
@@ -1296,7 +1316,7 @@ impl Calc {
     fn finish(&mut self, p: Pos, value: Value, inferred: Format, sheet: &Sheet) {
         let style = sheet.style(p);
         let format = if style.format == Format::Auto {
-            inferred
+            sheet.result_format(p, &value, inferred)
         } else {
             style.format
         };

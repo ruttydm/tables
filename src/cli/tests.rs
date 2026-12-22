@@ -308,3 +308,46 @@ fn every_command_has_help_and_unknown_ones_say_so() {
     assert!(wants(&["shwo".into()]) && !wants(&["--behind".into()]) && !wants(&[]));
     assert!(!wants(&["prices.csv".into()]));
 }
+
+#[test]
+fn results_follow_their_columns_format() {
+    let d = Dir::new("formats");
+    std::fs::write(
+        d.0.join("d.csv"),
+        "what,due,part\na,2026-03-01,\nb,2026-05-01,\n",
+    )
+    .unwrap();
+    d.ok(&[
+        "column",
+        "d.csv",
+        "share",
+        "--formula",
+        "=1/4",
+        "--format",
+        "percent",
+    ]);
+    d.ok(&[
+        "column",
+        "d.csv",
+        "days",
+        "--formula",
+        "=[@due]-DATE(2026,2,1)",
+        "--format",
+        "number",
+    ]);
+    d.ok(&[
+        "column",
+        "d.csv",
+        "last",
+        "--formula",
+        "=MAX(due)",
+        "--format",
+        "date",
+    ]);
+    d.ok(&["set", "d.csv", "D5==1/4"]);
+    let shown = d.ok(&["show", "d.csv"]);
+    for s in ["25%", " 28", " 89", "0.25"] {
+        assert!(shown.contains(s), "{s} in\n{shown}");
+    }
+    assert_eq!(shown.matches("May 1, 2026").count(), 3, "{shown}");
+}
