@@ -227,7 +227,8 @@ fn every_listed_function_is_implemented() {
     let missing: Vec<_> = FUNCTIONS
         .iter()
         .map(|f| f.name)
-        .filter(|n| show(&format!("={n}(1,1,1)")) == "#NAME?")
+        // `LET` wants a name first, and says so.
+        .filter(|n| *n != "LET" && show(&format!("={n}(1,1,1)")) == "#NAME?")
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
@@ -239,7 +240,13 @@ fn typed_text_becomes_the_value_it_looks_like() {
         ("-$5.5", "-$5.50"),
         ("12.5%", "12.5%"),
         ("1,234.5", "1,234.5"),
-        ("007", "7"),
+        ("007", "007"),
+        ("€1,200", "€1,200.00"),
+        ("12.50 EUR", "€12.50"),
+        ("-£3", "-£3.00"),
+        ("CHF 5", "CHF 5.00"),
+        ("1.234,56", "1.234,56"),
+        ("12345678901234567890", "12345678901234567890"),
         ("'007", "007"),
         ("1e3", "1000"),
         ("true", "TRUE"),
@@ -503,4 +510,243 @@ fn column_names_round_trip() {
         assert_eq!(col_name(i), name);
         assert_eq!(refs::col_index(name), Some(i));
     }
+}
+
+/// A data file as the app opens one: positions in three currencies.
+fn positions() -> Sheet {
+    let rows: &[&[&str]] = &[
+        &[
+            "booked",
+            "name",
+            "currency",
+            "quantity",
+            "price",
+            "value_eur",
+            "id",
+        ],
+        &["2026-01-05", "Alpha", "USD", "10", "4.7", "40", "0012"],
+        &["2026-02-10", "Beta", "GBP", "2", "100", "240", "0013"],
+        &["2026-03-15", "Gamma", "EUR", "1", "50", "50", "0014"],
+        &["2026-03-20", "Alpha", "USD", "5", "5", "21", "0015"],
+    ];
+    let mut s = Sheet::default();
+    s.header = true;
+    s.file = Some((7, 5));
+    let headings: Vec<String> = rows[0].iter().map(|h| h.to_string()).collect();
+    s.columns = std::rc::Rc::new(schema::infer(
+        &headings,
+        4,
+        |r, c| rows[r as usize + 1][c as usize],
+        false,
+        false,
+    ));
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            let cell = Cell {
+                input: (*text).into(),
+                ..Cell::default()
+            };
+            s.put(Pos::new(c as u32, r as u32), cell);
+        }
+    }
+    s
+}
+
+fn rates() -> World {
+    let mut r = fx::Rates::default();
+    for (day, usd, gbp) in [
+        ((2026, 1, 5), 1.25, 0.8),
+        ((2026, 2, 10), 1.2, 0.8),
+        ((2026, 3, 13), 1.0, 0.5),
+        ((2026, 12, 18), 1.6, 0.4),
+    ] {
+        let day = date::serial(day.0, day.1, day.2) as i64;
+        r.insert(Cur::USD, day, usd);
+        r.insert(Cur::new("GBP").unwrap(), day, gbp);
+    }
+    World::with(r)
+}
+
+/// What a formula beside the positions shows.
+fn ask(formula: &str) -> String {
+    ask_in(positions(), formula)
+}
+
+fn ask_in(mut s: Sheet, formula: &str) -> String {
+    s.enter(pos("J1"), formula);
+    let mut c = Calc::default();
+    c.world = rates();
+    c.run(&s, now());
+    c.display(&s, pos("J1"))
+}
+
+fn check_file(cases: &[(&str, &str)]) {
+    let wrong: Vec<_> = cases
+        .iter()
+        .map(|(f, want)| (*f, *want, ask(f)))
+        .filter(|(_, want, got)| want != got)
+        .collect();
+    assert!(wrong.is_empty(), "(formula, expected, got): {wrong:#?}");
+}
+
+#[test]
+fn amounts_in_different_currencies_never_add_up_by_accident() {
+    check_file(&[
+        ("=SUM(value_eur)", "€351.00"),
+        ("=E2+E5", "$9.70"),
+        ("=SUM(price)", "#CUR!"),
+        ("=E2+E3", "#CUR!"),
+        ("=E2>E3", "#CUR!"),
+        ("=E2*D2", "$47.00"),
+        ("=E2/E5", "0.94"),
+        ("=E3/2", "£50.00"),
+        ("=MAX(price)", "#CUR!"),
+        ("=SUMIF(currency,\"USD\",price)", "$9.70"),
+        ("=SUMIFS(price,currency,\"USD\",quantity,\">5\")", "$4.70"),
+        ("=CURRENCY(E3)", "GBP"),
+        ("=MONEY(3,\"CHF\")", "CHF 3.00"),
+        ("=COUNT(price)", "4"),
+        ("=SUM(id)", "0"),
+    ]);
+}
+
+#[test]
+fn conversions_use_the_rate_of_their_own_day() {
+    check_file(&[
+        // 47/1.25 and 25/1.0: the last rate before 20 March is from the 13th.
+        ("=FX(\"USD\",\"EUR\",DATE(2026,1,5))", "0.8"),
+        ("=FX(\"USD\",\"EUR\",DATE(2026,3,20))", "1"),
+        ("=FX(\"USD\",\"GBP\",DATE(2026,1,5))", "0.64"),
+        ("=FX(E2,\"EUR\",A2)", "€3.76"),
+        ("=MONEY(E2,\"EUR\")", "#CUR!"),
+        ("=SUMIN(\"EUR\",price,booked)", "€183.76"),
+        ("=SUMIN(\"EUR\",price*quantity,booked)", "€362.60"),
+        ("=FX(\"USD\",\"EUR\",DATE(2025,1,1))", "#RATE!"),
+        ("=FX(\"USD\",\"EUR\",DATE(2026,8,1))", "#RATE!"),
+        ("=SUMIN(\"EUR\",quantity,booked)", "#CUR!"),
+    ]);
+}
+
+#[test]
+fn formulas_read_columns_by_name() {
+    let mut s = positions();
+    s.enter(pos("H1"), "total");
+    s.enter(pos("H2"), "=[@quantity]*[@price]");
+    s.fill(rect("H2"), rect("H2:H5"));
+    assert_eq!(shown(&s, "H3"), "£200.00");
+    assert_eq!(shown(&s, "H5"), "$25.00");
+    s.enter(pos("F6"), "=SUM(value_eur)");
+    assert_eq!(
+        shown(&s, "F6"),
+        "€351.00",
+        "a total isn't part of its own column"
+    );
+    assert_eq!(s.data(), (7, 5));
+    assert_eq!(ask("=SUM([nope])"), "#NAME?");
+    assert_eq!(ask("=SUM(Quantity)"), "18", "case doesn't matter");
+}
+
+#[test]
+fn a_formula_can_fill_several_cells() {
+    let mut s = positions();
+    s.enter(pos("J1"), "=FILTER(name,quantity>=5)");
+    assert_eq!(
+        (shown(&s, "J1").as_str(), shown(&s, "J2").as_str()),
+        ("Alpha", "Alpha")
+    );
+    s.enter(pos("K1"), "=UNIQUE(name)");
+    assert_eq!(shown(&s, "K3"), "Gamma");
+    s.enter(pos("L1"), "=COUNTA(K1:K9)");
+    assert_eq!(shown(&s, "L1"), "3", "reads what the others filled");
+    s.enter(pos("K2"), "mine");
+    assert_eq!(shown(&s, "K1"), "#SPILL!");
+    assert_eq!(shown(&s, "K2"), "mine", "never writes over what was typed");
+    s.enter(pos("K2"), "");
+    s.enter(pos("M1"), "=GROUPBY(currency,quantity,\"SUM\")");
+    let c = calc(&s);
+    let at = |p: &str| c.display(&s, pos(p));
+    let got: Vec<String> = ["M1", "N1", "M2", "N2", "M3", "N3"]
+        .iter()
+        .map(|p| at(p))
+        .collect();
+    assert_eq!(got, ["EUR", "1", "GBP", "2", "USD", "15"]);
+    s.enter(pos("P1"), "=SORT(FILTER(A2:E5,currency=\"USD\"),5,-1)");
+    let c = calc(&s);
+    assert_eq!(c.display(&s, pos("P1")), "Mar 20, 2026");
+    assert_eq!(c.display(&s, pos("T1")), "$5.00");
+    assert_eq!(c.spilled_from(pos("T2")), Some(pos("P1")));
+}
+
+#[test]
+fn the_added_functions_match_known_results() {
+    check_file(&[
+        ("=LET(a,2,b,a*3,a+b)", "8"),
+        ("=IRR(VSTACK(-100,60,60))*1", "0.1306623863"),
+        (
+            "=ROUND(XIRR(VSTACK(-1000,1100),VSTACK(DATE(2025,1,1),DATE(2026,1,1))),6)",
+            "10%",
+        ),
+        ("=PERCENTILE(SEQUENCE(5),0.25)", "2"),
+        ("=QUARTILE(SEQUENCE(4),3)", "3.25"),
+        ("=QUARTER(DATE(2026,8,1))", "3"),
+        ("=ISOWEEKNUM(DATE(2027,1,1))", "53"),
+        ("=SUM(SEQUENCE(4)*2)", "20"),
+        ("=TEXTSPLIT(\"a-b\",\"-\")", "a"),
+        ("=TEXTBEFORE(\"a-b\",\"-\")&TEXTAFTER(\"a-b\",\"-\")", "ab"),
+        ("=DATEDIF(DATE(2025,1,31),DATE(2026,3,1),\"M\")", "13"),
+        ("=WORKDAY(DATE(2026,12,18),1)", "Dec 21, 2026"),
+        ("=COUNTUNIQUE(name)", "3"),
+        ("=TEXT(1234.5,\"#.##0,00\")", "1.234,50"),
+        ("=SUM(IF(currency=\"USD\",quantity,0))", "15"),
+        ("=SUMPRODUCT((currency=\"USD\")*quantity)", "15"),
+    ]);
+}
+
+#[test]
+fn filters_hide_rows_and_subtotals_leave_them_out() {
+    let mut s = positions();
+    s.set_filter(2, Some(filter::Filter::parse("USD")));
+    s.enter(pos("J1"), "=SUBTOTAL(9,quantity)");
+    let c = calc(&s);
+    assert_eq!(c.hidden().iter().collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(c.display(&s, pos("J1")), "15");
+    let sums = c.summary(rect("E2:E5")).sums;
+    assert_eq!(sums, [(Some(Cur::USD), 9.7)]);
+}
+
+#[test]
+fn typing_in_a_file_writes_what_the_file_would() {
+    let mut s = positions();
+    s.enter(pos("E2"), "£5.25");
+    assert_eq!((s.input(pos("E2")), s.input(pos("C2"))), ("5.25", "GBP"));
+    s.enter(pos("F2"), "€1,200.50");
+    assert_eq!(s.input(pos("F2")), "1200.50");
+    s.enter(pos("G2"), "0007");
+    assert_eq!(s.input(pos("G2")), "0007");
+    s.enter(pos("A2"), "2026-04-01");
+    assert_eq!(s.input(pos("A2")), "2026-04-01");
+    assert_eq!(shown(&s, "A2"), "Apr 1, 2026");
+    assert_eq!(shown(&s, "G2"), "0007");
+}
+
+#[test]
+fn columns_follow_insertions() {
+    let mut s = positions();
+    s.set_filter(2, Some(filter::Filter::parse("USD")));
+    s.freeze = 2;
+    s.splice(Splice {
+        cols: true,
+        at: 1,
+        count: 1,
+    });
+    assert_eq!(s.file, Some((8, 5)));
+    assert_eq!(s.columns[&5].money, schema::Money::From(3));
+    assert_eq!(s.filters.keys().copied().collect::<Vec<_>>(), [3]);
+    assert_eq!(s.freeze, 3);
+    s.splice(Splice {
+        cols: true,
+        at: 3,
+        count: -1,
+    });
+    assert_eq!(s.columns[&4].money, schema::Money::None);
 }

@@ -6,6 +6,8 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use super::date;
+use super::locale::{self, Locale};
+use super::money::{Cur, SYMBOLS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -17,10 +19,14 @@ pub enum ErrorKind {
     NA,
     Circular,
     Parse,
+    /// Amounts in different currencies were combined.
+    Currency,
+    Rate,
+    Spill,
 }
 
 impl ErrorKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Div0,
         Self::Value,
         Self::Ref,
@@ -29,6 +35,9 @@ impl ErrorKind {
         Self::NA,
         Self::Circular,
         Self::Parse,
+        Self::Currency,
+        Self::Rate,
+        Self::Spill,
     ];
 
     pub fn text(self) -> &'static str {
@@ -41,6 +50,9 @@ impl ErrorKind {
             Self::NA => "#N/A",
             Self::Circular => "#CIRC!",
             Self::Parse => "#ERROR!",
+            Self::Currency => "#CUR!",
+            Self::Rate => "#RATE!",
+            Self::Spill => "#SPILL!",
         }
     }
 
@@ -48,12 +60,15 @@ impl ErrorKind {
         match self {
             Self::Div0 => "This formula divides by zero.",
             Self::Value => "A value in this formula is the wrong type.",
-            Self::Ref => "This formula refers to a cell that no longer exists.",
+            Self::Ref => "This formula refers to a cell or a table that isn’t there.",
             Self::Name => "This formula uses a name Tables doesn’t know.",
             Self::Num => "This formula’s result isn’t a valid number.",
             Self::NA => "No match was found.",
             Self::Circular => "This formula refers to itself.",
             Self::Parse => "This formula isn’t complete.",
+            Self::Currency => "This mixes currencies. Convert them with SUMIN or FX.",
+            Self::Rate => "There is no exchange rate for this currency and date.",
+            Self::Spill => "There isn’t room below or beside this cell for its results.",
         }
     }
 }
@@ -62,6 +77,7 @@ impl ErrorKind {
 pub enum Value {
     Empty,
     Num(f64),
+    Money(f64, Cur),
     Text(Rc<str>),
     Bool(bool),
     Err(ErrorKind),
@@ -80,23 +96,43 @@ impl Value {
         }
     }
 
+    /// `n` in a currency, or a plain number without one.
+    pub fn amount(n: f64, cur: Option<Cur>) -> Self {
+        match cur {
+            Some(cur) if n.is_finite() => Self::Money(n, cur),
+            _ => Self::num(n),
+        }
+    }
+
+    /// The number in a cell that holds one, whatever its currency.
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Self::Num(n) | Self::Money(n, _) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn currency(&self) -> Option<Cur> {
+        match self {
+            Self::Money(_, c) => Some(*c),
+            _ => None,
+        }
+    }
+
     pub fn as_num(&self) -> Result<f64, ErrorKind> {
         match self {
             Self::Empty => Ok(0.0),
-            Self::Num(n) => Ok(*n),
+            Self::Num(n) | Self::Money(n, _) => Ok(*n),
             Self::Bool(b) => Ok(f64::from(u8::from(*b))),
             Self::Err(e) => Err(*e),
-            Self::Text(s) => match parse_literal(s).0 {
-                Self::Num(n) => Ok(n),
-                _ => Err(ErrorKind::Value),
-            },
+            Self::Text(s) => parse_literal(s).0.number().ok_or(ErrorKind::Value),
         }
     }
 
     pub fn as_bool(&self) -> Result<bool, ErrorKind> {
         match self {
             Self::Empty => Ok(false),
-            Self::Num(n) => Ok(*n != 0.0),
+            Self::Num(n) | Self::Money(n, _) => Ok(*n != 0.0),
             Self::Bool(b) => Ok(*b),
             Self::Err(e) => Err(*e),
             Self::Text(s) if s.eq_ignore_ascii_case("true") => Ok(true),
@@ -108,7 +144,7 @@ impl Value {
     pub fn as_text(&self) -> Result<Rc<str>, ErrorKind> {
         match self {
             Self::Empty => Ok("".into()),
-            Self::Num(n) => Ok(general(*n, 15).into()),
+            Self::Num(n) | Self::Money(n, _) => Ok(general(*n, 15).into()),
             Self::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.into()),
             Self::Text(s) => Ok(s.clone()),
             Self::Err(e) => Err(*e),
@@ -119,25 +155,30 @@ impl Value {
     /// compares as the other side's zero.
     pub fn compare(&self, other: &Self) -> Ordering {
         let rank = |v: &Self| match v {
-            Self::Num(_) => 0,
+            Self::Num(_) | Self::Money(..) => 0,
             Self::Text(_) => 1,
             Self::Bool(_) => 2,
             Self::Err(_) => 3,
             Self::Empty => 4,
         };
-        match (self, other) {
-            (Self::Num(a), Self::Num(b)) => {
-                // 0.1 + 0.2 equals 0.3 to someone reading a table.
-                if (a - b).abs() <= a.abs().max(b.abs()) * 1e-15 {
-                    Ordering::Equal
-                } else {
-                    a.total_cmp(b)
+        if let (Some(a), Some(b)) = (self.number(), other.number()) {
+            // 0.1 + 0.2 equals 0.3 to someone reading a table.
+            return if (a - b).abs() <= a.abs().max(b.abs()) * 1e-15 {
+                match (self.currency(), other.currency()) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    _ => Ordering::Equal,
                 }
-            }
+            } else {
+                a.total_cmp(&b)
+            };
+        }
+        match (self, other) {
             (Self::Text(a), Self::Text(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
             (Self::Bool(a), Self::Bool(b)) => a.cmp(b),
             (Self::Empty, Self::Empty) => Ordering::Equal,
-            (Self::Empty, Self::Num(_)) => Self::Num(0.0).compare(other),
+            (Self::Empty, Self::Num(_) | Self::Money(..)) => {
+                Self::amount(0.0, other.currency()).compare(other)
+            }
             (Self::Empty, Self::Text(_)) => Self::text("").compare(other),
             (Self::Empty, Self::Bool(_)) => Self::Bool(false).compare(other),
             (_, Self::Empty) => other.compare(self).reverse(),
@@ -156,9 +197,11 @@ pub enum Format {
     Percent,
     Date,
     Text,
+    DateTime,
 }
 
-/// What typed text means: `$1,200` is a number shown as currency, `12%` is 0.12 as a percentage.
+/// What stored text means: `$1,200` is an amount in dollars, `12%` is 0.12 as a percentage. Stored
+/// text always uses a point for decimals; [`typed`] turns what a person types into it.
 pub fn parse_literal(input: &str) -> (Value, Format) {
     let s = input.trim();
     if s.is_empty() {
@@ -177,41 +220,170 @@ pub fn parse_literal(input: &str) -> (Value, Format) {
     if s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false") {
         return (Value::Bool(s.eq_ignore_ascii_case("true")), Format::Auto);
     }
+    if let Some((neg, cur, digits)) = split_amount(s) {
+        if let Some(n) = parse_number(digits) {
+            return (
+                Value::Money(if neg { -n } else { n }, cur),
+                Format::Currency,
+            );
+        }
+        return (Value::text(input), Format::Auto);
+    }
     let (neg, rest) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
-    let (currency, rest) = match rest.strip_prefix('$') {
-        Some(rest) => (true, rest),
-        None => (false, rest),
-    };
-    let (neg, rest) = match rest.strip_prefix('-') {
-        Some(rest) if currency && !neg => (true, rest),
-        _ => (neg, rest),
-    };
     let (percent, digits) = match rest.strip_suffix('%') {
-        Some(d) if !currency => (true, d.trim_end()),
+        Some(d) => (true, d.trim_end()),
         _ => (false, rest),
     };
+    // `0012` is a code, and turning it into 12 would lose it.
+    let code = !percent
+        && digits.len() > 1
+        && digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    if code {
+        return (Value::text(input), Format::Auto);
+    }
     if let Some(n) = parse_number(digits) {
+        // More digits than a number holds: a card or account number.
+        if digits.len() > 15 && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return (Value::text(input), Format::Auto);
+        }
         let n = if neg { -n } else { n };
         let n = if percent { n / 100.0 } else { n };
-        let format = match (currency, percent) {
-            (true, _) => Format::Currency,
-            (_, true) => Format::Percent,
+        let format = match percent {
+            true => Format::Percent,
             _ if digits.contains(',') => Format::Number,
             _ => Format::Auto,
         };
         return (Value::Num(n), format);
     }
     if let Some(serial) = date::parse(s) {
-        return (Value::Num(serial), Format::Date);
+        return (Value::Num(serial), date::format_of(serial));
     }
     (Value::text(input), Format::Auto)
 }
 
+/// Splits `-€5`, `€ 5`, `5 €`, `EUR 5` or `5 EUR` into its sign, currency and digits.
+pub fn split_amount(s: &str) -> Option<(bool, Cur, &str)> {
+    let (neg, rest) = match s.strip_prefix(['-', '−']) {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    for (symbol, code) in SYMBOLS {
+        let bare = rest
+            .strip_prefix(symbol)
+            .or_else(|| rest.strip_suffix(symbol));
+        if let Some(digits) = bare {
+            let digits = digits.trim();
+            let (minus, digits) = match digits.strip_prefix(['-', '−']) {
+                Some(d) if !neg => (true, d.trim_start()),
+                _ => (neg, digits),
+            };
+            return digits
+                .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','))
+                .then_some((minus, Cur::new(code)?, digits));
+        }
+    }
+    let letters = |c: char| c.is_ascii_uppercase();
+    let (code, digits) = if rest.starts_with(letters) {
+        rest.split_at(rest.find(|c| !letters(c))?)
+    } else {
+        let at = rest.rfind(|c| !letters(c))?;
+        let at = at + rest[at..].chars().next()?.len_utf8();
+        (&rest[at..], &rest[..at])
+    };
+    let digits = digits.trim();
+    let (minus, digits) = match digits.strip_prefix('-') {
+        Some(d) if !neg => (true, d),
+        _ => (neg, digits),
+    };
+    digits
+        .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .then_some(())?;
+    Some((minus, Cur::known(code)?, digits))
+}
+
+/// Turns what a person typed, in their own number and date style, into the stored form:
+/// `€ 1.234,56` becomes `€1,234.56`, and `21/12/2026` becomes `2026-12-21`.
+pub fn typed(input: &str, l: &Locale) -> String {
+    let s = input.trim();
+    if s.is_empty() || input.starts_with(['=', '\'']) {
+        return input.into();
+    }
+    if let Some((neg, cur, digits)) = split_amount(s) {
+        let Some(digits) = l.digits(digits) else {
+            return input.into();
+        };
+        let sign = if neg { "-" } else { "" };
+        return match cur.symbol() {
+            Some(symbol) => format!("{sign}{symbol}{digits}"),
+            None => format!("{sign}{cur} {digits}"),
+        };
+    }
+    let (sign, rest) = match s.strip_prefix(['-', '−']) {
+        Some(rest) => ("-", rest),
+        None => ("", s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (percent, rest) = match rest.strip_suffix('%') {
+        Some(d) => ("%", d.trim_end()),
+        None => ("", rest),
+    };
+    if let Some(digits) = l.digits(rest) {
+        let whole = digits.split('.').next().unwrap_or_default();
+        // Grouping typed by hand is kept, as a wish to see it.
+        let grouped = !rest.chars().all(|c| c.is_ascii_digit() || c == l.decimal);
+        let digits = if grouped && percent.is_empty() {
+            let frac = &digits[whole.len()..];
+            format!("{}{frac}", group(whole))
+        } else {
+            digits
+        };
+        return format!("{sign}{digits}{percent}");
+    }
+    if let Some(serial) = date::parse_typed(s, l.month_first) {
+        return date::iso(serial);
+    }
+    // `12.5` can only mean a decimal point, whatever the style. `1,234.56` typed where the comma
+    // is the decimal could be a slip, so it stays text rather than a number 1000 times off.
+    if (l.decimal, l.group) != ('.', ',') && rest.contains(',') && parse_number(rest).is_some() {
+        return format!("'{input}");
+    }
+    input.into()
+}
+
+/// Stored text as the person would type it, to edit it.
+pub fn untyped(input: &str, l: &Locale) -> String {
+    if *l == Locale::US || input.starts_with(['=', '\'']) {
+        return input.into();
+    }
+    let (value, format) = parse_literal(input);
+    match (&value, format) {
+        (Value::Num(n), Format::Date) if input.trim().len() == 10 => {
+            date::display_in(*n, l).unwrap_or_else(|| input.into())
+        }
+        (Value::Num(_) | Value::Money(..), f) if !matches!(f, Format::Date | Format::DateTime) => {
+            l.number(input.trim())
+        }
+        _ => input.into(),
+    }
+}
+
+/// Digits with commas between the thousands.
+fn group(whole: &str) -> String {
+    let mut out = String::with_capacity(whole.len() + whole.len() / 3);
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A plain or comma-grouped decimal. `1,2` and `inf` are not numbers.
-fn parse_number(s: &str) -> Option<f64> {
+pub fn parse_number(s: &str) -> Option<f64> {
     if !s.starts_with(|c: char| c.is_ascii_digit() || c == '.')
         || !s
             .bytes()
@@ -220,7 +392,11 @@ fn parse_number(s: &str) -> Option<f64> {
         return None;
     }
     let n: f64 = if s.contains(',') {
-        let whole = s.split('.').next()?;
+        let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
+        // `1.234,56` is written the other way round. Reading it as 1.23456 would be a silent lie.
+        if frac.contains(',') {
+            return None;
+        }
         let mut groups = whole.split(',');
         let first = groups.next()?;
         if first.is_empty() || first.len() > 3 || groups.any(|g| g.len() != 3) {
@@ -295,23 +471,63 @@ pub fn round_half_up(n: f64, places: i32) -> f64 {
     if places >= 0 { r / scale } else { r * scale }
 }
 
-/// The value as its cell shows it.
+/// How many digits an unformatted number shows: ten, or enough for the cents of a large one.
+fn auto_digits(n: f64) -> usize {
+    let whole = if n == 0.0 {
+        1
+    } else {
+        (n.abs().log10().floor() as i32 + 1).max(1) as usize
+    };
+    (whole + 2).clamp(10, 15)
+}
+
+/// An amount with its currency, in the person's style.
+fn money(n: f64, cur: Cur, decimals: Option<usize>, l: &Locale) -> String {
+    let places = decimals.unwrap_or(cur.places());
+    let mut s = grouped(n, places);
+    // Coins with many decimals show the ones in use.
+    if decimals.is_none() && places > 3 {
+        while s.ends_with('0') && s.len() - s.find('.').unwrap_or(0) > 3 {
+            s.pop();
+        }
+    }
+    let (sign, s) = match s.strip_prefix('-') {
+        Some(s) => ("-", s),
+        None => ("", s.as_str()),
+    };
+    let s = l.number(s);
+    match cur.symbol() {
+        Some(symbol) if l.symbol_last => format!("{sign}{s} {symbol}"),
+        Some(symbol) if l.decimal == ',' => format!("{sign}{symbol} {s}"),
+        Some(symbol) => format!("{sign}{symbol}{s}"),
+        None if l.symbol_last => format!("{sign}{s} {cur}"),
+        None => format!("{sign}{cur} {s}"),
+    }
+}
+
+/// The value as its cell shows it, in the person's style.
 pub fn display(v: &Value, format: Format, decimals: Option<u8>) -> String {
+    display_in(v, format, decimals, &locale::current())
+}
+
+pub fn display_in(v: &Value, format: Format, decimals: Option<u8>, l: &Locale) -> String {
     let n = match v {
         Value::Empty => return String::new(),
-        Value::Num(n) => *n,
+        Value::Money(n, cur) if matches!(format, Format::Auto | Format::Currency) => {
+            return money(*n, *cur, decimals.map(usize::from), l);
+        }
+        Value::Num(n) | Value::Money(n, _) => *n,
         Value::Text(s) => return s.to_string(),
         Value::Bool(b) => return if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Err(e) => return e.text().into(),
     };
-    let places = |default: usize| decimals.map_or(default, usize::from);
-    match format {
+    let plain = match format {
         Format::Auto | Format::Text => match decimals {
             Some(d) => {
                 let s = grouped(n, usize::from(d));
                 s.replace(',', "")
             }
-            None => general(n, 10),
+            None => general(n, auto_digits(n)),
         },
         // Typed `1,234.5` keeps its own decimals until the user picks a number of places.
         Format::Number => match decimals {
@@ -325,13 +541,7 @@ pub fn display(v: &Value, format: Format, decimals: Option<u8>) -> String {
                 }
             }
         },
-        Format::Currency => {
-            let s = grouped(n, places(2));
-            match s.strip_prefix('-') {
-                Some(s) => format!("-${s}"),
-                None => format!("${s}"),
-            }
-        }
+        Format::Currency => return money(n, l.currency, decimals.map(usize::from), l),
         Format::Percent => {
             let p = n * 100.0;
             match decimals {
@@ -342,6 +552,22 @@ pub fn display(v: &Value, format: Format, decimals: Option<u8>) -> String {
                 }
             }
         }
-        Format::Date => date::display(n).unwrap_or_else(|| general(n, 10)),
+        Format::Date | Format::DateTime => {
+            return date::display_in(n, l).unwrap_or_else(|| l.number(&general(n, 10)));
+        }
+    };
+    l.number(&plain)
+}
+
+/// The value with nothing left out and no style applied, for files and other programs.
+pub fn plain(v: &Value, format: Format) -> String {
+    match v {
+        Value::Num(n) if matches!(format, Format::Date | Format::DateTime) => date::iso(*n),
+        Value::Num(n) | Value::Money(n, _) => {
+            let s = general(*n, 15);
+            // Files hold plain digits, never `1.5E16`.
+            if s.contains('E') { format!("{n}") } else { s }
+        }
+        _ => display_in(v, format, None, &Locale::US),
     }
 }

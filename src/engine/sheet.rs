@@ -10,9 +10,14 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use super::date;
-use super::eval::{Computed, Env, Values};
+use super::eval::{Computed, Env, Grid, Names, Values, World};
+use super::filter::Filter;
+use super::fx::Rate;
+use super::locale;
+use super::money::Cur;
 use super::parse::{self, Expr};
-use super::refs::{MAX_COLS, MAX_ROWS, Pos, Rect, Splice};
+use super::refs::{Hidden, MAX_COLS, MAX_ROWS, Pos, Rect, Splice};
+use super::schema::{Column, Money};
 use super::value::{self, ErrorKind, Format, Value};
 
 /// A palette entry rather than a fixed colour, so a table reads well in light and dark.
@@ -81,6 +86,9 @@ pub struct Style {
     pub format: Format,
     #[serde(skip_serializing_if = "is_default")]
     pub decimals: Option<u8>,
+    /// What `Currency` means for a cell that doesn't name its own.
+    #[serde(skip_serializing_if = "is_default")]
+    pub currency: Option<Cur>,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -122,6 +130,17 @@ pub struct Sheet {
     widths: Rc<BTreeMap<u32, f32>>,
     /// The first row stays in view while the rest scrolls, and sorting leaves it alone.
     pub header: bool,
+    /// How many of the first columns stay in view.
+    pub freeze: u32,
+    /// Tests that hide the rows failing them.
+    pub filters: Rc<BTreeMap<u32, Filter>>,
+    /// What each column holds, for a data file.
+    pub columns: Rc<BTreeMap<u32, Column>>,
+    /// Widths that fit what a file holds, until a person picks their own.
+    pub fitted: Rc<BTreeMap<u32, f32>>,
+    /// The columns and rows of the data file the sheet shows, headings included. Cells past them
+    /// are the person's own: totals, notes and worked out columns.
+    pub file: Option<(u32, u32)>,
     cols: u32,
     rows: u32,
 }
@@ -132,6 +151,11 @@ impl Default for Sheet {
             cells: Rc::default(),
             widths: Rc::default(),
             header: false,
+            freeze: 0,
+            filters: Rc::default(),
+            columns: Rc::default(),
+            fitted: Rc::default(),
+            file: None,
             cols: START_COLS,
             rows: START_ROWS,
         }
@@ -139,6 +163,15 @@ impl Default for Sheet {
 }
 
 impl Sheet {
+    pub fn with(cells: BTreeMap<Pos, Cell>) -> Self {
+        let mut s = Self {
+            cells: Rc::new(cells),
+            ..Self::default()
+        };
+        s.grow();
+        s
+    }
+
     pub fn cols(&self) -> u32 {
         self.cols
     }
@@ -163,8 +196,211 @@ impl Sheet {
         self.cells.get(&p).map_or_else(Style::default, |c| c.style)
     }
 
+    /// A column's width, 0 when it's hidden.
     pub fn width(&self, col: u32) -> f32 {
-        self.widths.get(&col).copied().unwrap_or(DEFAULT_COL_WIDTH)
+        if self.columns.get(&col).is_some_and(|c| c.hidden) {
+            return 0.0;
+        }
+        self.widths
+            .get(&col)
+            .or_else(|| self.fitted.get(&col))
+            .copied()
+            .unwrap_or(DEFAULT_COL_WIDTH)
+    }
+
+    pub fn is_hidden(&self, col: u32) -> bool {
+        self.columns.get(&col).is_some_and(|c| c.hidden)
+    }
+
+    pub fn set_hidden(&mut self, col: u32, hidden: bool) {
+        Rc::make_mut(&mut self.columns)
+            .entry(col)
+            .or_default()
+            .hidden = hidden;
+    }
+
+    pub fn set_filter(&mut self, col: u32, filter: Option<Filter>) {
+        let filters = Rc::make_mut(&mut self.filters);
+        match filter {
+            Some(f) => filters.insert(col, f),
+            None => filters.remove(&col),
+        };
+    }
+
+    /// One past the last column and row of the table itself: the file's data and what was typed
+    /// right under or beside it, or the filled rows from the top. Totals beneath aren't part of it.
+    pub fn data(&self) -> (u32, u32) {
+        let row_kind = |row: u32, cols: u32| self.row_kind(row, cols);
+        if let Some((mut cols, mut rows)) = self.file {
+            while cols < MAX_COLS && self.adds_column(cols) {
+                cols += 1;
+            }
+            while let (true, false) = row_kind(rows, cols) {
+                rows += 1;
+            }
+            return (cols, rows);
+        }
+        let (cols, used) = self.used();
+        let mut rows = u32::from(self.header);
+        while rows < used && row_kind(rows, cols).0 {
+            rows += 1;
+        }
+        while rows > 1 && (0..cols).any(|c| self.is_total(Pos::new(c, rows - 1))) {
+            rows -= 1;
+        }
+        (cols, rows)
+    }
+
+    /// Whether a row has anything in it, and whether it has a formula of its own: one that isn't
+    /// the formula above carried on.
+    fn row_kind(&self, row: u32, cols: u32) -> (bool, bool) {
+        let (mut filled, mut formula) = (false, false);
+        for c in 0..cols {
+            if let Some(cell) = self.cells.get(&Pos::new(c, row)) {
+                filled |= !cell.input.is_empty();
+                formula |= cell.is_formula() && !self.carries_on(Pos::new(c, row));
+            }
+        }
+        (filled, formula)
+    }
+
+    /// Whether a cell has the formula of the one above it, moved down.
+    fn carries_on(&self, p: Pos) -> bool {
+        let Some(above) = p.row.checked_sub(1).map(|r| Pos::new(p.col, r)) else {
+            return false;
+        };
+        match (self.cells.get(&above), self.cells.get(&p)) {
+            (Some(a), Some(b)) if a.is_formula() && b.is_formula() => {
+                *b.input == *parse::shift_input(&a.input, 0, 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Gives a new row at the end of the data the formulas of the row above, where they run down
+    /// the whole column.
+    fn complete_row(&mut self, row: u32) {
+        let first = u32::from(self.header);
+        for col in 0..self.used().0 {
+            let p = Pos::new(col, row);
+            let whole = row > first
+                && self.cells.get(&p).is_none_or(|c| c.input.is_empty())
+                && self
+                    .cells
+                    .get(&Pos::new(col, row - 1))
+                    .is_some_and(Cell::is_formula)
+                && (row - 1 == first || self.carries_on(Pos::new(col, row - 1)));
+            if whole {
+                let mut cell = self.cells[&Pos::new(col, row - 1)].clone();
+                cell.input = parse::shift_input(&cell.input, 0, 1).into();
+                self.put(p, cell);
+            }
+        }
+    }
+
+    /// Makes room for a row at the end of a data file, moving what is under it down.
+    pub fn add_row(&mut self) -> u32 {
+        let end = self.data().1;
+        if self.used().1 > end {
+            self.splice(Splice {
+                cols: false,
+                at: end,
+                count: 1,
+            });
+        }
+        end
+    }
+
+    /// Whether the column past a file's last one has a heading and no formulas: a new column of
+    /// data rather than one worked out from the others.
+    fn adds_column(&self, col: u32) -> bool {
+        let heading = self.cells.get(&Pos::new(col, 0));
+        heading.is_some_and(|c| !c.input.is_empty() && !c.is_formula())
+            && !self
+                .cells
+                .range(Pos::new(col, 1)..Pos::new(col + 1, 0))
+                .any(|(_, c)| c.is_formula())
+    }
+
+    /// Whether a cell is written to the data file as plain data.
+    fn in_file(&self, p: Pos) -> bool {
+        if self.file.is_none() {
+            return false;
+        }
+        let (cols, rows) = self.data();
+        p.col < cols && (p.row < rows || (p.row == rows && !self.row_kind(rows, cols).1))
+    }
+
+    /// The columns of dates in a data file.
+    pub fn date_columns(&self) -> Vec<u32> {
+        self.columns
+            .iter()
+            .filter(|(_, c)| matches!(c.format, Format::Date | Format::DateTime))
+            .map(|(c, _)| *c)
+            .collect()
+    }
+
+    /// The date an amount in a row is from: the only date column, or the one whose heading says
+    /// it is about the transaction. `None` when that would be a guess.
+    pub fn date_column(&self) -> Option<u32> {
+        const BEST: [&str; 12] = [
+            "date",
+            "booking_date",
+            "booked_at",
+            "transaction_date",
+            "trade_date",
+            "payment_date",
+            "paid_at",
+            "invoice_date",
+            "posted_at",
+            "as_of",
+            "value_date",
+            "created_at",
+        ];
+        let all = self.date_columns();
+        if let [only] = all[..] {
+            return Some(only);
+        }
+        let name = |c: u32| {
+            self.input(Pos::new(c, 0))
+                .trim()
+                .to_lowercase()
+                .replace([' ', '-'], "_")
+        };
+        BEST.iter()
+            .find_map(|b| all.iter().copied().find(|c| name(*c) == *b))
+    }
+
+    /// The currency a row names in a column.
+    pub fn currency_at(&self, col: u32, row: u32) -> Option<Cur> {
+        Cur::named(self.input(Pos::new(col, row)))
+            .or_else(|| Cur::new(self.input(Pos::new(col, row))))
+    }
+
+    /// What a cell without a formula holds.
+    pub fn literal(&self, p: Pos, cell: &Cell, end: (u32, u32)) -> Computed {
+        let style = cell.style;
+        let of_file = self.file.is_some() && p.col < end.0 && p.row < end.1;
+        let (value, format) = if style.format == Format::Text || (of_file && p.row == 0) {
+            (Value::text(cell.input.clone()), Format::Text)
+        } else if of_file && let Some(column) = self.columns.get(&p.col) {
+            column.read(&cell.input, |c| self.currency_at(c, p.row))
+        } else {
+            value::parse_literal(&cell.input)
+        };
+        let value = match value {
+            Value::Num(n) if style.format == Format::Currency => Value::Money(
+                n,
+                style.currency.unwrap_or_else(|| locale::current().currency),
+            ),
+            v => v,
+        };
+        // Text a percentage was expected in isn't one.
+        let format = match style.format {
+            Format::Auto if of_file => format,
+            f => f,
+        };
+        Computed { value, format }
     }
 
     pub fn widths(&self) -> &BTreeMap<u32, f32> {
@@ -173,6 +409,11 @@ impl Sheet {
 
     pub fn set_width(&mut self, col: u32, width: f32) {
         Rc::make_mut(&mut self.widths).insert(col, width.clamp(32.0, 800.0).round());
+    }
+
+    /// Goes back to the width that fits.
+    pub fn reset_width(&mut self, col: u32) {
+        Rc::make_mut(&mut self.widths).remove(&col);
     }
 
     /// One past the last column and row that hold anything.
@@ -204,8 +445,96 @@ impl Sheet {
         }
     }
 
+    /// `3200` as `3200.00`, in a column that writes every amount with two decimals.
+    fn with_places(&self, p: Pos, text: String) -> String {
+        let point = match self.columns.get(&p.col).map(|c| c.digits) {
+            Some(super::schema::Digits::Points) => ',',
+            _ => '.',
+        };
+        let places = |s: &str| -> Option<usize> {
+            let digits = s.strip_prefix('-').unwrap_or(s);
+            let (whole, frac) = digits.split_once(point).unwrap_or((digits, ""));
+            let all = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            (!whole.is_empty() && all(whole) && all(frac)).then_some(frac.len())
+        };
+        let Some(own) = places(&text) else {
+            return text;
+        };
+        let end = self.data().1;
+        let mut others = self
+            .cells
+            .range(Pos::new(p.col, u32::from(self.header))..Pos::new(p.col, end))
+            .filter(|(q, c)| **q != p && !c.input.is_empty() && !c.is_formula())
+            .map(|(_, c)| places(c.input.trim()));
+        let Some(Some(n)) = others.next() else {
+            return text;
+        };
+        if n <= own || !others.all(|o| o == Some(n)) {
+            return text;
+        }
+        let sep = if own == 0 {
+            point.to_string()
+        } else {
+            String::new()
+        };
+        format!("{text}{sep}{}", "0".repeat(n - own))
+    }
+
+    /// Enters text into a data file, written the way its column is. An amount in another
+    /// currency changes what the row's currency column says.
+    fn enter_in_file(&mut self, p: Pos, input: &str) {
+        let mut cell = self.cells.get(&p).cloned().unwrap_or_default();
+        cell.style.format = match cell.style.format {
+            Format::Text => Format::Auto,
+            f => f,
+        };
+        let input = input.strip_prefix('\'').unwrap_or(input);
+        let column = self.columns.get(&p.col).copied().unwrap_or_default();
+        let mut text = input.to_string();
+        if p.row > 0 && column.format != Format::Text {
+            if let (Some((neg, cur, digits)), Value::Money(..)) = (
+                value::split_amount(input.trim()),
+                value::parse_literal(input).0,
+            ) {
+                let digits = format!("{}{digits}", if neg { "-" } else { "" });
+                match column.money {
+                    Money::Is(c) if c == cur => text = column.write(&digits),
+                    Money::From(from) => {
+                        text = column.write(&digits);
+                        let at = Pos::new(from, p.row);
+                        if self.currency_at(from, p.row) != Some(cur) {
+                            let mut code = self.cells.get(&at).cloned().unwrap_or_default();
+                            code.input = cur.code().into();
+                            self.put(at, code);
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                text = column.write(input);
+            }
+            text = self.with_places(p, text);
+        }
+        if text.starts_with('=') {
+            // Said to be text with a `'` in front.
+            cell.style.format = Format::Text;
+        }
+        let total = ["total", "sum", "average", "totaal"]
+            .iter()
+            .any(|w| text.to_lowercase().starts_with(w));
+        let new = p.row > 0 && p.row == self.data().1 && !text.is_empty() && !total;
+        cell.input = text.into();
+        self.put(p, cell);
+        if new {
+            self.complete_row(p.row);
+        }
+    }
+
     /// Enters text as if typed: `$5` and `10%` also set how the cell shows its number.
     pub fn enter(&mut self, p: Pos, input: &str) {
+        if self.in_file(p) && !(input.len() > 1 && input.starts_with('=')) {
+            return self.enter_in_file(p, input);
+        }
         let mut cell = self.cells.get(&p).cloned().unwrap_or_default();
         let mut input = input.to_string();
         if cell.style.format != Format::Text && !input.starts_with('=') {
@@ -216,6 +545,10 @@ impl Sheet {
             {
                 input.push('%');
             }
+            // The number names its own currency now.
+            if format == Format::Currency {
+                cell.style.currency = value.currency();
+            }
             if cell.style.format == Format::Auto
                 || (format == Format::Date && cell.style.format != Format::Date)
             {
@@ -224,6 +557,50 @@ impl Sheet {
         }
         cell.input = input.into();
         self.put(p, cell);
+    }
+
+    /// Shows a block as amounts in a currency. Amounts typed in another one become this one:
+    /// it says what they are, and converts nothing.
+    pub fn set_currency(&mut self, r: Rect, cur: Cur) {
+        let r = self.trim(r);
+        if let Some((_, rows)) = self.file
+            && r.min.row <= 1
+            && r.max.row + 1 >= rows
+        {
+            for col in r.min.col..=r.max.col {
+                let c = Rc::make_mut(&mut self.columns).entry(col).or_default();
+                (c.format, c.money, c.chosen) = (Format::Currency, Money::Is(cur), true);
+            }
+            return;
+        }
+        for p in r.iter() {
+            let mut cell = self.cells.get(&p).cloned().unwrap_or_default();
+            if !cell.is_formula()
+                && !self.in_file(p)
+                && let Some((neg, _, digits)) = value::split_amount(cell.input.trim())
+            {
+                cell.input = format!("{}{digits}", if neg { "-" } else { "" }).into();
+            }
+            cell.style.format = Format::Currency;
+            cell.style.currency = Some(cur);
+            self.put(p, cell);
+        }
+    }
+
+    /// Changes how whole columns of a data file show, or `false` when `r` isn't whole columns.
+    pub fn set_columns(&mut self, r: Rect, f: impl Fn(&mut Column)) -> bool {
+        let t = self.trim(r);
+        let whole = self
+            .file
+            .is_some_and(|(_, rows)| t.min.row <= 1 && t.max.row + 1 >= rows && rows > 1);
+        if whole {
+            for col in t.min.col..=t.max.col {
+                let c = Rc::make_mut(&mut self.columns).entry(col).or_default();
+                f(c);
+                c.chosen = true;
+            }
+        }
+        whole
     }
 
     pub fn clear(&mut self, r: Rect) {
@@ -284,7 +661,47 @@ impl Sheet {
             })
             .collect();
         self.cells = Rc::new(cells);
+        if let Some((cols, rows)) = &mut self.file {
+            let n = if edit.cols { cols } else { rows };
+            if edit.at < *n {
+                // Cells inserted inside the data join it; deleted ones leave.
+                *n = if edit.count >= 0 {
+                    (i64::from(*n) + edit.count) as u32
+                } else {
+                    let gone = (-edit.count).min(i64::from(*n - edit.at));
+                    *n - gone as u32
+                };
+            }
+        }
         if edit.cols {
+            let moved = |m: &BTreeMap<u32, Column>| -> BTreeMap<u32, Column> {
+                m.iter()
+                    .filter_map(|(c, k)| {
+                        let mut k = *k;
+                        if let Money::From(from) = k.money {
+                            k.money = edit.moved(from).map_or(Money::None, Money::From);
+                        }
+                        Some((edit.moved(*c)?, k))
+                    })
+                    .collect()
+            };
+            self.columns = Rc::new(moved(&self.columns));
+            self.filters = Rc::new(
+                self.filters
+                    .iter()
+                    .filter_map(|(c, f)| Some((edit.moved(*c)?, f.clone())))
+                    .collect(),
+            );
+            self.fitted = Rc::new(
+                self.fitted
+                    .iter()
+                    .filter_map(|(c, w)| Some((edit.moved(*c)?, *w)))
+                    .collect(),
+            );
+            if edit.at < self.freeze {
+                let n = i64::from(self.freeze) + edit.count;
+                self.freeze = n.max(i64::from(edit.at)) as u32;
+            }
             self.widths = Rc::new(
                 self.widths
                     .iter()
@@ -341,6 +758,13 @@ impl Sheet {
             let p = Pos::new(at.col, row);
             !self.input(p).is_empty() && !self.is_total(p)
         };
+        if self.file.is_some() {
+            // A gap in one column doesn't end a data file.
+            let rows = self.data().1;
+            let cols = self.used().0;
+            return (at.row >= first && at.row < rows && rows > first + 1)
+                .then(|| Rect::new(Pos::new(0, first), Pos::new(cols - 1, rows - 1)));
+        }
         if at.row < first || !sortable(at.row) {
             return None;
         }
@@ -442,6 +866,7 @@ enum Series {
     Numbers {
         start: f64,
         step: f64,
+        cur: Option<Cur>,
     },
     /// `Week 1`, `Week 2`, …
     Numbered {
@@ -494,27 +919,26 @@ impl Series {
             .iter()
             .map(|c| value::parse_literal(&c.input))
             .collect();
-        let nums: Vec<f64> = literals
-            .iter()
-            .filter_map(|(v, _)| {
-                if let Value::Num(n) = v {
-                    Some(*n)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let nums: Vec<f64> = literals.iter().filter_map(|(v, _)| v.number()).collect();
         if nums.len() == cells.len() {
             let start = nums[0];
+            let cur = literals[0].0.currency();
+            if literals.iter().any(|(v, _)| v.currency() != cur) {
+                return None;
+            }
             return match nums.len() {
                 // One number repeats; one date counts on.
-                1 => (literals[0].1 == Format::Date).then_some(Self::Numbers { start, step: 1.0 }),
+                1 => (literals[0].1 == Format::Date).then_some(Self::Numbers {
+                    start,
+                    step: 1.0,
+                    cur,
+                }),
                 _ => {
                     let step = nums[1] - nums[0];
                     let even = nums
                         .windows(2)
                         .all(|w| (w[1] - w[0] - step).abs() < 1e-9 * step.abs().max(1.0));
-                    even.then_some(Self::Numbers { start, step })
+                    even.then_some(Self::Numbers { start, step, cur })
                 }
             };
         }
@@ -563,12 +987,18 @@ impl Series {
 
     fn at(&self, i: i64, format: Format) -> String {
         match self {
-            Self::Numbers { start, step } => {
+            Self::Numbers { start, step, cur } => {
                 let n = start + step * i as f64;
                 match format {
-                    Format::Date => date::display(n).unwrap_or_else(|| value::general(n, 15)),
+                    Format::Date | Format::DateTime => date::iso(n),
                     Format::Percent => format!("{}%", value::general(n * 100.0, 12)),
-                    _ => value::general(n, 12),
+                    _ => {
+                        let s = value::general(n, 12);
+                        match cur {
+                            Some(c) => value::typed(&format!("{c} {s}"), &locale::Locale::US),
+                            None => s,
+                        }
+                    }
                 }
             }
             Self::Numbered {
@@ -599,11 +1029,19 @@ pub struct Calc {
     values: Values,
     parsed: HashMap<Rc<str>, Rc<Formula>>,
     seed: StdCell<u64>,
+    /// Exchange rates and other tables that formulas may read.
+    pub world: World,
+    /// The cells each formula giving a block fills, by the cell it's in.
+    spills: BTreeMap<Pos, Rect>,
+    /// Rows the filters hide.
+    hidden: Hidden,
 }
 
 struct Formula {
     expr: Expr,
     reads: Vec<Rect>,
+    /// Columns read by heading, and whether only this row's cell.
+    columns: Vec<(String, bool)>,
 }
 
 impl Formula {
@@ -611,7 +1049,13 @@ impl Formula {
         let expr = parse::parse(&input[1..]).unwrap_or_else(Expr::Err);
         let mut reads = Vec::new();
         expr.each_ref(&mut |r| reads.push(r.rect()));
-        Self { expr, reads }
+        let mut columns = Vec::new();
+        expr.each_column(&mut |name, this| columns.push((name.to_string(), this)));
+        Self {
+            expr,
+            reads,
+            columns,
+        }
     }
 }
 
@@ -632,10 +1076,40 @@ impl Calc {
             .map_or(Value::Empty, |c| c.value.clone())
     }
 
+    /// Rows the filters hide.
+    pub fn hidden(&self) -> &Hidden {
+        &self.hidden
+    }
+
+    /// Leaves other rows out of view than the filters do, until the next run.
+    pub fn hide(&mut self, rows: Hidden) {
+        self.hidden = rows;
+    }
+
+    /// The block a cell's formula fills, for one that gives more than a value.
+    pub fn spill(&self, p: Pos) -> Option<Rect> {
+        self.spills.get(&p).copied()
+    }
+
+    /// The formula a cell's value came from, when that is in another cell.
+    pub fn spilled_from(&self, p: Pos) -> Option<Pos> {
+        self.spills
+            .iter()
+            .find(|(from, r)| **from != p && r.contains(p))
+            .map(|(from, _)| *from)
+    }
+
+    /// One past the last column and row holding anything, results included.
+    pub fn extent(&self, sheet: &Sheet) -> (u32, u32) {
+        let (mut cols, mut rows) = sheet.used();
+        for r in self.spills.values() {
+            cols = cols.max(r.max.col + 1);
+            rows = rows.max(r.max.row + 1);
+        }
+        (cols, rows)
+    }
+
     /// Recomputes everything. `now` is the local date and time as a serial.
-    ///
-    /// Formulas run after the ones they read, off an explicit stack: a column of ten thousand
-    /// running totals is ten thousand deep, more than a browser's call stack holds.
     pub fn run(&mut self, sheet: &Sheet, now: f64) {
         self.seed.set(
             self.seed
@@ -644,9 +1118,11 @@ impl Calc {
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 | 1,
         );
+        let end = sheet.data();
+        let names = Names::of(sheet);
         let mut formulas: BTreeMap<Pos, Rc<Formula>> = BTreeMap::new();
         let mut parsed = HashMap::with_capacity(self.parsed.len());
-        self.values.clear();
+        let mut literals = Values::new();
         for (p, cell) in sheet.cells() {
             if cell.is_formula() {
                 let f = parsed.entry(cell.input.clone()).or_insert_with(|| {
@@ -657,25 +1133,47 @@ impl Calc {
                 });
                 formulas.insert(*p, f.clone());
             } else if !cell.input.is_empty() {
-                let value = if cell.style.format == Format::Text {
-                    Value::text(cell.input.clone())
-                } else {
-                    value::parse_literal(&cell.input).0
-                };
-                self.values.insert(
-                    *p,
-                    Computed {
-                        value,
-                        format: cell.style.format,
-                    },
-                );
+                literals.insert(*p, sheet.literal(*p, cell, end));
             }
         }
         self.parsed = parsed;
+        self.hidden = hidden_rows(sheet, &literals, &formulas, end);
 
-        let used = sheet.used();
+        // How large a block a formula gives isn't known until it has run, and others may read it.
+        // So once blocks appear or change size, everything runs again knowing where they are.
+        self.spills.clear();
+        let seed = self.seed.get();
+        for _ in 0..5 {
+            self.seed.set(seed);
+            self.values = literals.clone();
+            let before = std::mem::take(&mut self.spills);
+            self.pass(sheet, now, &formulas, &names, &before);
+            let hidden = hidden_rows(sheet, &self.values, &BTreeMap::new(), end);
+            let settled = self.spills == before && hidden == self.hidden;
+            self.hidden = hidden;
+            if settled {
+                break;
+            }
+        }
+    }
+
+    /// Runs every formula once, after the ones it reads, off an explicit stack: a column of ten
+    /// thousand running totals is ten thousand deep, more than a browser's call stack holds.
+    fn pass(
+        &mut self,
+        sheet: &Sheet,
+        now: f64,
+        formulas: &BTreeMap<Pos, Rc<Formula>>,
+        names: &Names,
+        spilled: &BTreeMap<Pos, Rect>,
+    ) {
+        let mut used = sheet.used();
+        for r in spilled.values() {
+            used = (used.0.max(r.max.col + 1), used.1.max(r.max.row + 1));
+        }
         let mut marks: HashMap<Pos, Mark> = HashMap::with_capacity(formulas.len());
         let mut stack: Vec<Pos> = Vec::new();
+        let locals = Default::default();
         for &root in formulas.keys() {
             stack.push(root);
             while let Some(&p) = stack.last() {
@@ -689,8 +1187,17 @@ impl Calc {
                         marks.insert(p, Mark::Open);
                         let depth = stack.len();
                         let mut circular = false;
-                        for r in &formulas[&p].reads {
-                            for q in reads_in(&formulas, *r, used) {
+                        let f = &formulas[&p];
+                        let columns = f
+                            .columns
+                            .iter()
+                            .filter_map(|(name, this)| names.rect(name, *this, p));
+                        for r in f.reads.iter().copied().chain(columns) {
+                            let blocks = spilled
+                                .iter()
+                                .filter(|(from, b)| **from != p && overlap(**b, r))
+                                .map(|(from, _)| *from);
+                            for q in reads_in(formulas, r, used).chain(blocks) {
                                 match marks.get(&q) {
                                     Some(Mark::Open) => circular = true,
                                     Some(Mark::Done) => {}
@@ -710,66 +1217,244 @@ impl Calc {
                         }
                     }
                 }
+                let expr = &formulas[&p].expr;
                 let env = Env {
                     values: &self.values,
                     used,
                     at: p,
                     now,
                     seed: &self.seed,
+                    names,
+                    world: &self.world,
+                    hidden: &self.hidden,
+                    locals: &locals,
                 };
-                let expr = &formulas[&p].expr;
-                let value = match env.eval(expr) {
-                    Value::Empty => Value::Num(0.0),
-                    v => v,
+                let result = env.arg(expr);
+                let block = match env.block(&result).map(|a| a.grid(&env)) {
+                    Some(Ok(g)) if g.rows > 0 && g.cols > 0 => Some(g),
+                    Some(Ok(_)) => None,
+                    Some(Err(e)) => {
+                        self.finish(p, Value::Err(e), Format::Auto, sheet);
+                        marks.insert(p, Mark::Done);
+                        stack.pop();
+                        continue;
+                    }
+                    None => None,
                 };
-                let format = env.format_of(expr);
-                self.finish(p, value, format, sheet);
+                match block {
+                    Some(g) => {
+                        let formats = env.formats_of(expr, g.cols);
+                        self.spread(p, &g, &formats, sheet);
+                    }
+                    None => {
+                        let value = match env.scalar(&result) {
+                            Value::Empty => Value::Num(0.0),
+                            v => v,
+                        };
+                        let format = env.format_of(expr);
+                        self.finish(p, value, format, sheet);
+                    }
+                }
                 marks.insert(p, Mark::Done);
                 stack.pop();
             }
         }
     }
 
+    /// Fills the cells below and beside a formula with the block it gives, if they're all free.
+    fn spread(&mut self, p: Pos, g: &Grid, formats: &[Format], sheet: &Sheet) {
+        let fits = p.col + g.cols <= MAX_COLS && p.row + g.rows <= MAX_ROWS;
+        let max = Pos::new(
+            (p.col + g.cols - 1).min(MAX_COLS - 1),
+            (p.row + g.rows - 1).min(MAX_ROWS - 1),
+        );
+        let rect = Rect::new(p, max);
+        let free =
+            fits && !(rect.min.col..=rect.max.col).any(|c| {
+                sheet
+                    .cells
+                    .range(Pos::new(c, rect.min.row)..=Pos::new(c, rect.max.row))
+                    .any(|(q, cell)| *q != p && !cell.input.is_empty())
+            }) && !self.spills.values().any(|r| overlap(*r, rect));
+        if !free {
+            self.finish(p, Value::Err(ErrorKind::Spill), Format::Auto, sheet);
+            return;
+        }
+        for r in 0..g.rows {
+            for c in 0..g.cols {
+                let q = Pos::new(p.col + c, p.row + r);
+                let format = formats.get(c as usize).copied().unwrap_or_default();
+                match g.get(c, r) {
+                    Value::Empty if q != p => {}
+                    v => self.finish(q, v, format, sheet),
+                }
+            }
+        }
+        self.spills.insert(p, rect);
+    }
+
     fn finish(&mut self, p: Pos, value: Value, inferred: Format, sheet: &Sheet) {
-        let chosen = sheet.style(p).format;
-        let format = if chosen == Format::Auto {
+        let style = sheet.style(p);
+        let format = if style.format == Format::Auto {
             inferred
         } else {
-            chosen
+            style.format
+        };
+        let value = match value {
+            Value::Num(n) if style.format == Format::Currency => Value::Money(
+                n,
+                style.currency.unwrap_or_else(|| locale::current().currency),
+            ),
+            v => v,
         };
         self.values.insert(p, Computed { value, format });
     }
 
     /// What a cell shows.
     pub fn display(&self, sheet: &Sheet, p: Pos) -> String {
-        self.values.get(&p).map_or_else(String::new, |c| {
-            value::display(&c.value, c.format, sheet.style(p).decimals)
-        })
+        let Some(c) = self.values.get(&p) else {
+            return String::new();
+        };
+        let decimals = sheet
+            .style(p)
+            .decimals
+            .or_else(|| sheet.columns.get(&p.col).and_then(|c| c.decimals));
+        let input = sheet.input(p);
+        if decimals.is_none() && !input.is_empty() && !input.starts_with('=') {
+            match &c.value {
+                // A file's `true` stays as it writes it.
+                Value::Bool(_) if sheet.file.is_some() => return input.trim().into(),
+                // Prices have more decimals than coins do, and hiding them would mislead.
+                Value::Money(n, cur) if matches!(c.format, Format::Auto | Format::Currency) => {
+                    let s = value::general(*n, 15);
+                    let typed = s.split_once('.').map_or(0, |(_, f)| f.len());
+                    if typed > cur.places() && typed <= 6 {
+                        return value::display(&c.value, c.format, Some(typed as u8));
+                    }
+                }
+                Value::Num(n) if c.format == Format::Auto => {
+                    return locale::current().number(&value::general(*n, 15));
+                }
+                _ => {}
+            }
+        }
+        value::display(&c.value, c.format, decimals)
     }
 
+    /// The value in full, as files and other programs want it.
+    pub fn plain(&self, p: Pos) -> String {
+        self.values
+            .get(&p)
+            .map_or_else(String::new, |c| value::plain(&c.value, c.format))
+    }
+
+    /// Totals of the rows in view.
     pub fn summary(&self, r: Rect) -> Summary {
         let mut s = Summary::default();
         for c in r.min.col..=r.max.col {
-            for (_, v) in self
+            for (p, v) in self
                 .values
                 .range(Pos::new(c, r.min.row)..=Pos::new(c, r.max.row))
             {
-                match v.value {
-                    Value::Num(n) => {
-                        s.sum += n;
-                        s.numbers += 1;
-                        if s.format == Format::Auto {
-                            s.format = v.format;
-                        }
-                    }
-                    Value::Empty => continue,
-                    _ => {}
+                if v.value == Value::Empty || self.hidden.contains(p.row) {
+                    continue;
                 }
                 s.filled += 1;
+                if let Some(n) = v.value.number() {
+                    s.numbers += 1;
+                    let cur = v.value.currency();
+                    match s.sums.iter_mut().find(|(c, _)| *c == cur) {
+                        Some((_, sum)) => *sum += n,
+                        None => s.sums.push((cur, n)),
+                    }
+                    if s.format == Format::Auto {
+                        s.format = v.format;
+                    }
+                }
             }
         }
         s
     }
+
+    /// An amount in another currency, and the rate used. `Err` names the currency and day there
+    /// is no rate for, or gives none when the row has no date.
+    pub fn convert(&self, p: Pos, to: Cur, on: On) -> Result<(f64, Rate), Option<(Cur, f64)>> {
+        let Value::Money(n, cur) = self.value(p) else {
+            return Err(None);
+        };
+        let day = match on {
+            On::Day(day) => Some(day),
+            On::Column(c) => self.value(Pos::new(c, p.row)).number(),
+        };
+        if cur == to || n == 0.0 {
+            let day = day.unwrap_or(0.0) as i64;
+            return Ok((n, Rate { rate: 1.0, day }));
+        }
+        let day = day.ok_or(None)?;
+        let rate = self
+            .world
+            .rates
+            .find(cur, to, day)
+            .ok_or(Some((cur, day)))?;
+        Ok((n * rate.rate, rate))
+    }
+
+    /// The amounts in view in a block, in one currency.
+    pub fn total_in(&self, r: Rect, to: Cur, on: On) -> Option<f64> {
+        let mut sum = 0.0;
+        for c in r.min.col..=r.max.col {
+            for (p, v) in self
+                .values
+                .range(Pos::new(c, r.min.row)..=Pos::new(c, r.max.row))
+                .filter(|(p, _)| !self.hidden.contains(p.row))
+            {
+                if matches!(v.value, Value::Money(..)) {
+                    sum += self.convert(*p, to, on).ok()?.0;
+                }
+            }
+        }
+        Some(sum)
+    }
+}
+
+/// Which day's exchange rate an amount takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum On {
+    /// The one in this column of its row.
+    Column(u32),
+    Day(f64),
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.min.col <= b.max.col
+        && b.min.col <= a.max.col
+        && a.min.row <= b.max.row
+        && b.min.row <= a.max.row
+}
+
+/// The data rows that fail a filter. While `formulas` still have to run, tests on their columns
+/// let every row through.
+fn hidden_rows(
+    sheet: &Sheet,
+    values: &Values,
+    formulas: &BTreeMap<Pos, Rc<Formula>>,
+    end: (u32, u32),
+) -> Hidden {
+    if sheet.filters.is_empty() {
+        return Hidden::default();
+    }
+    (u32::from(sheet.header)..end.1)
+        .filter(|row| {
+            !sheet.filters.iter().all(|(col, f)| {
+                let p = Pos::new(*col, *row);
+                if formulas.contains_key(&p) {
+                    return true;
+                }
+                let value = values.get(&p).map_or(&Value::Empty, |c| &c.value);
+                f.passes(value, sheet.input(p))
+            })
+        })
+        .collect()
 }
 
 /// The formulas inside a rect.
@@ -787,9 +1472,10 @@ fn reads_in(
 }
 
 /// Totals of a selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
-    pub sum: f64,
+    /// By currency, in the order found. Plain numbers have none.
+    pub sums: Vec<(Option<Cur>, f64)>,
     pub numbers: usize,
     pub filled: usize,
     pub format: Format,

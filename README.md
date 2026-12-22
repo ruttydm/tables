@@ -1,59 +1,258 @@
-## Tables
+<div align="center">
 
-Tables is a minimal, native spreadsheet app for macOS. It's like Apple Notes for Excel.
+<img src="assets/icon.png" width="96" alt="">
 
-- Over 100 of the functions you already know, from `SUM` and `IF` to `XLOOKUP`.
-- Currency, percent and date formats, text styles, and cell colors.
-- Sorting, filling, and undo.
-- CSV import and export.
-- Tables kept on your Mac, or in Dropbox, iCloud Drive or any other folder you choose.
-- A built-in MCP server, so you can modify tables from Claude or ChatGPT.
+# Tables
 
-Tables is written in Rust with [Rune](https://github.com/anomalyco/rune).
+**A small, quick, native spreadsheet for your CSV files.**<br>
+One app for the desktop, one command for the terminal, and every currency kept straight.
 
-<p align="center">
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
-<img src="assets/screenshot-light.png" width="750" alt="Tables showing a monthly budget">
-</picture>
-</p>
+[Install](#install) · [The app](#the-app) · [Currencies](#currencies) · [Command line](#command-line) · [Agents](#agents) · [Formulas](#formulas) · [Settings](#settings)
 
-## Installing Tables
+<img src="assets/screenshot-invoices.png" width="920" alt="Tables with a CSV file of invoices in five currencies. The amounts are selected, and the corner shows a sum for each currency and what they come to in euros.">
 
-[Download Tables](https://github.com/taylorotwell/tables/releases/latest/download/Tables.zip), unzip it, and move it to your Applications folder. It requires a Mac with Apple silicon.
+</div>
 
-## Omarchy
+This is a fork of [Tables](https://github.com/taylorotwell/tables) by Taylor Otwell, a spreadsheet with the calm of a notes app, written in Rust with [Rune](https://github.com/anomalyco/rune). The fork adds:
 
-This fork also runs on Linux, and on [Omarchy](https://omarchy.org) it takes on the desktop's look: the current theme's colours, the system font, and square or rounded corners to match your windows. Switching themes recolours the open window.
+- **Your files, in place.** Open a CSV, change a cell, and only that cell changes in the file. Separators, quotes, line endings and number style stay as they were, so `git diff` stays small.
+- **Several currencies at once.** Each amount knows its currency. Dollars and euros never add up to a wrong number, and conversions use the rate of each row's own date.
+- **A full command line.** Show, query, edit, check, compare and draw tables without opening the app.
+- **A home on Linux.** On [Omarchy](https://omarchy.org) it wears your desktop's theme, and changes along with it.
 
-<p align="center"><img src="assets/screenshot-omarchy.png" width="750" alt="Tables on Omarchy, in the Ethereal theme"></p>
+## Install
+
+You need [Rust](https://rustup.rs) and a Linux desktop. On Omarchy, `omarchy install dev-env rust` sets up Rust.
 
 ```bash
-git clone https://github.com/ruttydm/tables && cd tables && scripts/omarchy.sh
+git clone https://github.com/ruttydm/tables
+cd tables
+scripts/omarchy.sh
 ```
 
-That builds Tables, puts it in `~/.local/bin`, and adds it to the launcher. It needs Rust. Run it again to update, or with `--remove` to uninstall; your tables are kept.
+The script works on any Linux desktop. It builds Tables, puts it in `~/.local/bin`, adds it to your launcher, and lists it under "Open with" for CSV files. Run it again after `git pull` to update, or with `--remove` to uninstall. Your tables are kept.
 
-To add it to Claude Code there:
+Then, if you use more than one currency:
+
+```bash
+tables fx update
+```
+
+<details>
+<summary>On a Mac</summary>
+
+The [Mac download](https://github.com/taylorotwell/tables/releases/latest) is the original app, without what this fork adds. `scripts/mac-app.sh` builds the app from this source, but the additions haven't been tried on a Mac yet.
+
+</details>
+
+## The app
+
+```bash
+tables                  # your own tables
+tables invoices.csv     # a file
+```
+
+- **Files and tables side by side.** The sidebar lists the files you opened next to the tables you keep in the app.
+- **It follows the file.** When a script, an editor or an agent changes the file, the window shows it straight away.
+- **Columns that make sense by themselves.** Tables recognises dates, amounts and currencies, fits each column to what's in it, and keeps the headings in view.
+- **Freeze, hide, filter, sort and find.** Right-click a heading for a column's options, and press <kbd>Ctrl</kbd> <kbd>F</kbd> to find.
+- **Totals as you select**, one for each currency and one for all of them together.
+- **Undo for everything**, including what an agent did.
+
+### It wears your theme
+
+On Omarchy, Tables takes its colours, font and corners from the desktop. Switch themes, and the open window follows.
+
+| | |
+| --- | --- |
+| <img src="assets/theme-gruvbox.png" alt="Tables in the Gruvbox theme"> | <img src="assets/theme-catppuccin-latte.png" alt="Tables in the Catppuccin Latte theme"> |
+| <img src="assets/theme-everforest.png" alt="Tables in the Everforest theme"> | <img src="assets/theme-rose-pine.png" alt="Tables in the Rosé Pine theme"> |
+
+Elsewhere it has a light and a dark look of its own, and follows your system.
+
+## Currencies
+
+An amount gets its currency from a `currency` column beside it, from its heading (`cost_eur`), or from how you typed it (`€5`, `12 USD`). Mixing them is an error instead of a number that looks right:
+
+```console
+$ tables calc invoices.csv '=SUM(amount)'
+#CUR!
+=SUM(amount): This mixes currencies. Convert them with SUMIN or FX.
+```
+
+Say what you want them in, and each row is converted at the last rate on or before its date. You always see which rates were used:
+
+```console
+$ tables sum invoices.csv amount --by client --in EUR
+client           count             sum       in EUR
+───────────────  ─────  ──────────────  ───────────
+Alpenblick AG        3   CHF 19,450.75   €20,868.58
+Fjord Audio          2  NOK 103,700.00    €9,628.75
+Harbour & Finch      5      £15,752.50   €18,453.83
+Kestrel Labs         3      $27,600.25   €24,403.13
+Maison Verte         3       €6,830.50    €6,830.50
+Nordlys Studio       4       €8,575.00    €8,575.00
+Tidewater Co-op      2      $15,000.00   €13,396.62
+Total                                   €102,156.41
+Converted to EUR with the last rate on or before each row’s issued:
+  1 CHF = 1.05921–1.08696 EUR, 3 amounts, rates of 2026-07-02 to 2026-12-08
+  1 GBP = 1.15868–1.19755 EUR, 5 amounts, rates of 2026-06-12 to 2026-11-27
+  1 NOK = 0.0910167–0.0941265 EUR, 2 amounts, rates of 2026-07-21 to 2026-10-16
+  1 USD = 0.860956–0.909918 EUR, 5 amounts, rates of 2026-06-25 to 2026-11-20
+```
+
+`tables fx update` downloads the European Central Bank's daily rates, which go back to 1999. Tables never goes online for rates by itself. A project can also bring [its own rates](#settings), and those come first. When there is no rate for an amount, Tables says so and doesn't guess.
+
+## Command line
+
+Everything works on the file itself. No window has to be open.
+
+| | |
+| --- | --- |
+| `tables show` | Print a table, or the part you ask for |
+| `tables columns` | List the columns with their types and currencies |
+| `tables sum` | Add up columns, by group and in one currency |
+| `tables calc` | Work out a formula with the columns by name |
+| `tables set`, `add`, `delete`, `sort` | Change the data |
+| `tables column` | Add a worked out column, or change how one looks |
+| `tables check` | Look for mistakes in a file or a whole folder |
+| `tables diff` | See what changed, cell by cell |
+| `tables render` | Draw a table as a picture |
+| `tables fx` | Look up, convert with, or download exchange rates |
+
+`tables help` lists the rest, and `tables help show` explains one command with examples.
+
+**Ask for what you need.**
+
+```console
+$ tables show invoices.csv --where status=sent --cols invoice,client,amount,in_eur
+row  invoice   client                  amount     in_eur
+───  ────────  ───────────────  ─────────────  ─────────
+ 16  2026-095  Fjord Audio      NOK 61,200.00  €5,760.54
+ 18  2026-097  Maison Verte         €1,640.50  €1,640.50
+ 19  2026-098  Tidewater Co-op      $9,850.00  €8,962.69
+ 21  2026-100  Alpenblick AG     CHF 6,250.00  €6,736.37
+ 22  2026-101  Nordlys Studio       €1,250.00  €1,250.00
+ 23  2026-102  Maison Verte         €2,210.00  €2,210.00
+6 matching rows
+```
+
+Add `--json`, `--csv` or `--md` to pass it on.
+
+**Change it, and see everything that changed with it.**
+
+```console
+$ tables set invoices.csv amount=9850 --where invoice=2026-098
+F19 amount (2026-098): 9300.00 → 9850.00
+H19 in_eur (2026-098): €8,462.24 → €8,962.69
+H24 in_eur (Total): €99,445.96 → €99,946.41
+Changed 3 cells.
+```
+
+A change to more than one row needs `--all`, and `--dry-run` shows it without writing it.
+
+**Catch mistakes.**
+
+```console
+$ tables check invoices.csv
+invoices.csv
+  warning  F3 amount: "3.150,5x" isn’t a number, unlike the rest of the column.
+  warning  D10 issued: "2026-08-91" isn’t a date, unlike the rest of the column.
+1 file: 0 errors, 2 warnings.
+```
+
+It also finds formula errors, missing rates, and converted columns that don't match the rate. It ends with status 1 when there are errors, so it fits in a commit hook or CI. `--strict` counts warnings too.
+
+**Look at it.** `render` draws the table the way the app does, with the changes since your last commit marked:
+
+```bash
+tables render invoices.csv A14:I24 --changes --theme light -o changes.png
+```
+
+<img src="assets/render-changes.png" width="760" alt="A picture of the invoices, with two changed cells and one added row marked in yellow">
+
+## Agents
+
+Coding agents do well with the command line, and can check their own work with `render`. One command teaches Claude Code and Codex how to use it:
+
+```bash
+tables skill --install
+```
+
+For agents without a terminal, Tables is also an [MCP](https://modelcontextprotocol.io) server. It works on the tables in the open app while you watch:
 
 ```bash
 claude mcp add --scope user tables -- ~/.local/bin/tables mcp
+codex mcp add tables -- ~/.local/bin/tables mcp
 ```
 
-## Connecting Your Agents
+You can undo an agent's edits one step at a time, and agents can't delete a whole table over MCP.
 
-Tables speaks [MCP](https://modelcontextprotocol.io), so an agent can read, create and edit your tables while you watch. Command-Z takes back an agent's edits one step at a time, and agents can't delete a table.
+## Formulas
 
-To add Tables to Claude Code:
+There are 148 functions, from `SUM` and `IF` to `XLOOKUP`, `FILTER` and `SUMIFS`. `tables functions` lists them.
+
+| Write | For |
+| --- | --- |
+| `=B2*C2`, `=SUM(B2:B9)` | Cells and ranges |
+| `=[@quantity]*[@price]` | This row's cells, by heading |
+| `=SUM(amount)` | A whole column, by heading |
+| `=SUM(prices.csv!amount)` | A column in another file |
+| `='Monthly Budget'!B4` | A cell in one of the app's tables |
+| `=SUMIN("EUR", amount, issued)` | A total in one currency, at each row's date |
+| `=FX("USD", "EUR", "2026-03-31")` | An exchange rate |
+
+Put the name of a file or table in single quotes when it has spaces or marks such as `-` and `/` in it.
+
+A CSV file has no place for a formula, so Tables keeps them beside it, with column widths, formats, filters and the totals under your data:
 
 ```bash
-claude mcp add --scope user tables -- /Applications/Tables.app/Contents/MacOS/Tables mcp
+tables column invoices.csv in_eur --formula '=SUMIN("EUR",[@amount],[@issued])'
 ```
 
-To add Tables to Codex:
+```toml
+# invoices.view.toml
+[[column]]
+name = "in_eur"
+formula = '=SUMIN("EUR",[@amount],[@issued])'
+format = "currency"
+currency = "EUR"
+
+[below.2]
+currency = "Total"
+in_eur = "=SUM(in_eur)"
+```
+
+It is plain text, so commit it with the CSV. Other programs still see a clean file with only your data. There is no view file until you need one.
+
+## Settings
+
+Numbers and dates follow your system. To choose for yourself:
 
 ```bash
-codex mcp add tables -- /Applications/Tables.app/Contents/MacOS/Tables mcp
+tables config numbers 1.234,56
+tables config dates 2026-12-21
+tables config currency EUR
 ```
 
-Then ask for something like "Make a table comparing these three quotes". Tables opens by itself if it is closed.
+This only changes how things look and what you can type. Files keep their own style, and scripts always get and give `1234.56` and `2026-12-31`.
+
+A project can have a `.tables.toml` in its top folder, so everyone who works on it gets the same answers:
+
+```toml
+currency = "EUR"           # what totals are converted to
+rates = "data/rates.csv"   # exchange rates to use before the downloaded ones
+```
+
+## Development
+
+```bash
+cargo run -- invoices.csv
+cargo test
+```
+
+The tests drive the real interface without a window. Issues and pull requests about files, currencies, the command line or Linux are welcome here. For the rest of the app, please go to [the original](https://github.com/taylorotwell/tables).
+
+## Thanks
+
+To Taylor Otwell for [Tables](https://github.com/taylorotwell/tables), and to the makers of [Rune](https://github.com/anomalyco/rune). The original has no licence yet, so this fork can't offer one either, and there are no packages or downloads: please build it from source.

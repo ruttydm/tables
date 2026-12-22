@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::refs::{Axis, Corner, MAX_ROWS, Reference, Splice, col_index};
-use super::value::ErrorKind;
+use super::value::{ErrorKind, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -12,6 +12,13 @@ pub enum Tok {
     Str(String),
     Name(String),
     Ref(Reference),
+    /// `[Net price]`, or `[@Net price]` for this row's.
+    Column {
+        name: String,
+        this: bool,
+    },
+    /// `'fx.csv'!A1:B9` or `fx.csv![rate]`. Only names with spaces or marks need the quotes.
+    Far(Box<Far>),
     Err(ErrorKind),
     Op(Op),
     Percent,
@@ -36,6 +43,19 @@ pub enum Op {
     Ge,
 }
 
+/// Cells in another table, named by its file or title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Far {
+    pub book: String,
+    pub cells: FarCells,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FarCells {
+    Ref(Reference),
+    Column(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct Token {
     pub tok: Tok,
@@ -49,6 +69,14 @@ pub enum Expr {
     Bool(bool),
     Err(ErrorKind),
     Ref(Reference),
+    /// A column by its heading, or a name `LET` gave. `this` is the formula's own row of it.
+    Column {
+        name: String,
+        this: bool,
+    },
+    Far(Box<Far>),
+    /// Something already worked out.
+    Done(Value),
     /// A left-out argument, as in `IF(A1,,2)`.
     Missing,
     Neg(Box<Expr>),
@@ -59,6 +87,20 @@ pub enum Expr {
 }
 
 impl Expr {
+    /// Calls `f` for every column named.
+    pub fn each_column(&self, f: &mut impl FnMut(&str, bool)) {
+        match self {
+            Expr::Column { name, this } => f(name, *this),
+            Expr::Neg(a) | Expr::Plus(a) | Expr::Percent(a) => a.each_column(f),
+            Expr::Binary(_, a, b) => {
+                a.each_column(f);
+                b.each_column(f);
+            }
+            Expr::Call(_, args) => args.iter().for_each(|a| a.each_column(f)),
+            _ => {}
+        }
+    }
+
     pub fn each_ref(&self, f: &mut impl FnMut(&Reference)) {
         match self {
             Expr::Ref(r) => f(r),
@@ -113,6 +155,59 @@ pub fn tokenize(src: &str) -> (Vec<Token>, bool) {
                 };
                 i += kind.text().len();
                 Tok::Err(kind)
+            }
+            b'[' => {
+                let Some((name, this, len)) = scan_column(&src[i..]) else {
+                    return (out, false);
+                };
+                i += len;
+                Tok::Column { name, this }
+            }
+            b'@' => {
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                if i == start + 1 {
+                    return (out, false);
+                }
+                Tok::Column {
+                    name: src[start + 1..i].to_string(),
+                    this: true,
+                }
+            }
+            c if c == b'\'' || scan_book(b, i).is_some() => {
+                let book = if let Some(end) = scan_book(b, i) {
+                    &src[i..end]
+                } else {
+                    let Some(end) = src[i + 1..].find('\'') else {
+                        return (out, false);
+                    };
+                    &src[i + 1..i + 1 + end]
+                };
+                let book = book.to_string();
+                i += book.len() + if c == b'\'' { 2 } else { 0 };
+                if b.get(i) != Some(&b'!') || book.is_empty() {
+                    return (out, false);
+                }
+                i += 1;
+                let cells = if let Some((name, false, len)) = scan_column(&src[i..]) {
+                    i += len;
+                    FarCells::Column(name)
+                } else if let Some((r, len)) = scan_ref(&src[i..]) {
+                    i += len;
+                    FarCells::Ref(r)
+                } else {
+                    let from = i;
+                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                        i += 1;
+                    }
+                    if i == from {
+                        return (out, false);
+                    }
+                    FarCells::Column(src[from..i].to_string())
+                };
+                Tok::Far(Box::new(Far { book, cells }))
             }
             c if c.is_ascii_alphanumeric() || matches!(c, b'$' | b'.' | b'_') => {
                 if let Some((reference, len)) = scan_ref(&src[i..]) {
@@ -174,6 +269,28 @@ pub fn tokenize(src: &str) -> (Vec<Token>, bool) {
         });
     }
     (out, true)
+}
+
+/// Where a table's name without quotes ends, as in `prices.csv!B2`, if one starts at `from`.
+fn scan_book(b: &[u8], from: usize) -> Option<usize> {
+    let len = b[from..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+        .count();
+    (len > 0 && b.get(from + len) == Some(&b'!')).then_some(from + len)
+}
+
+/// `[name]` or `[@name]` at the start of `s`: the name, whether it's this row's, and its length.
+fn scan_column(s: &str) -> Option<(String, bool, usize)> {
+    let body = s.strip_prefix('[')?;
+    let end = body.find(']')?;
+    let name = &body[..end];
+    let (this, name) = match name.strip_prefix('@') {
+        Some(n) => (true, n),
+        None => (false, name),
+    };
+    let name = name.trim();
+    (!name.is_empty()).then(|| (name.to_string(), this, end + 2))
 }
 
 fn scan_number(b: &[u8]) -> usize {
@@ -347,6 +464,8 @@ impl Parser<'_> {
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::Err(e) => Ok(Expr::Err(e)),
             Tok::Ref(r) => Ok(Expr::Ref(r)),
+            Tok::Column { name, this } => Ok(Expr::Column { name, this }),
+            Tok::Far(f) => Ok(Expr::Far(f)),
             Tok::Open => {
                 let e = self.binary(0)?;
                 if self.eat(&Tok::Close) {
@@ -376,7 +495,7 @@ impl Parser<'_> {
             Tok::Name(name) => match name.as_str() {
                 "TRUE" => Ok(Expr::Bool(true)),
                 "FALSE" => Ok(Expr::Bool(false)),
-                _ => Ok(Expr::Err(ErrorKind::Name)),
+                _ => Ok(Expr::Column { name, this: false }),
             },
             _ => Err(ErrorKind::Parse),
         }

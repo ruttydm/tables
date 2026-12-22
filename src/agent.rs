@@ -1,19 +1,22 @@
 //! What a local agent can do to the tables. Each call is one step a person can undo.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use rune::Tx;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json, json};
 
-use crate::app::{App, now_serial};
+use crate::app::App;
 use crate::edit::tidy;
 use crate::engine::functions::FUNCTIONS;
 use crate::engine::refs::{MAX_COLS, MAX_ROWS, col_index};
+use crate::engine::schema::{Column, Money};
 use crate::engine::{
-    Calc, Format, HAlign, Pos, Rect, Sheet, Splice, Style, Tint, Value, col_name, parse,
+    Calc, Cur, Format, HAlign, Pos, Rect, Sheet, Splice, Style, Tint, Value, col_name, parse,
 };
+use crate::store::Saved;
 
 /// The most cells one read returns.
 const READ_LIMIT: u32 = 5_000;
@@ -31,8 +34,13 @@ pub fn instructions() -> String {
          and the person can undo each call with Command-Z. Cells are named as in Excel: B2, A1:C9, \
          A:A. Use formulas for anything computed, so the table stays live. Right after \
          create_table, call open_table, so the person watches it take shape. The title already \
-         shows above the cells, so leave it out of them. There are no charts, merged cells, or formulas \
-         that read other tables. Functions: {}.",
+         shows above the cells, so leave it out of them. A table can also be a CSV file, which edits are \
+         written to at once; open_file adds one. Amounts carry their currency: adding euros to dollars is \
+         an error, SUMIN(\"EUR\", amounts, dates) converts each at its own day's rate, and FX(\"USD\", \
+         \"EUR\", date) is the rate. Columns with a heading can be named: =SUM(amount), =[@amount]*2. Other \
+         tables are read as =SUM(prices.csv!amount) or ='Monthly Budget'!B4. There are no charts or merged \
+         cells. The `tables` command does all this without the window, and draws tables as pictures: see \
+         `tables help`. Functions: {}.",
         names.join(", ")
     )
 }
@@ -67,7 +75,8 @@ pub fn tools() -> Vec<Json> {
     vec![
         tool(
             "list_tables",
-            "List every table's id and name, most recently edited first, and which one is on screen.",
+            "List every table's id and name, most recently edited first, which one is on screen, and \
+             the path of those that are CSV files.",
             true,
             &[],
             json!({}),
@@ -120,7 +129,8 @@ pub fn tools() -> Vec<Json> {
                 "align": {"enum": ["Left", "Center", "Right", null]},
                 "color": {"enum": tints, "description": "Text color."},
                 "fill": {"enum": tints, "description": "Background color."},
-                "format": {"enum": ["Auto", "Number", "Currency", "Percent", "Date", "Text"]},
+                "format": {"enum": ["Auto", "Number", "Currency", "Percent", "Date", "DateTime", "Text"]},
+                "currency": {"type": "string", "description": "Shows the cells as amounts in a currency, such as EUR. It converts nothing."},
                 "decimals": {"type": ["integer", "null"], "minimum": 0, "maximum": 10},
             }),
         ),
@@ -182,6 +192,13 @@ pub fn tools() -> Vec<Json> {
             &["table"],
             json!({"table": table}),
         ),
+        tool(
+            "open_file",
+            "Show a CSV or TSV file in the window. Edits to it are written to the file.",
+            false,
+            &["path"],
+            json!({"path": {"type": "string", "description": "The file's full path."}}),
+        ),
     ]
 }
 
@@ -228,6 +245,7 @@ struct Restyle {
     #[serde(default, deserialize_with = "given")]
     fill: Option<Option<Tint>>,
     format: Option<Format>,
+    currency: Option<Cur>,
     #[serde(default, deserialize_with = "given")]
     decimals: Option<Option<u8>>,
 }
@@ -271,8 +289,31 @@ struct Open {
     table: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenFile {
+    path: PathBuf,
+    /// Brings the window forward, for a person who asked for it.
+    #[serde(default)]
+    focus: bool,
+}
+
+/// What the command line sends for one of the app's own tables.
+#[derive(Deserialize)]
+struct Replace {
+    id: String,
+    /// When the version it changed was last edited.
+    had: i64,
+    table: String,
+}
+
 /// Runs one tool.
 pub fn call(app: &mut App, tool: &str, args: Json, tx: &mut Tx) -> Reply {
+    if let Some(id) = args["table"].as_str()
+        && let Ok(i) = find(app, id)
+    {
+        app.read_listed(i)?;
+    }
     match tool {
         "list_tables" => Ok(list(app)),
         "read_table" => read(app, from(args)?),
@@ -284,6 +325,8 @@ pub fn call(app: &mut App, tool: &str, args: Json, tx: &mut Tx) -> Reply {
         "sort_rows" => sort(app, from(args)?, tx),
         "update_table" => update(app, from(args)?, tx),
         "open_table" => open(app, from(args)?, tx),
+        "open_file" => open_file(app, from(args)?, tx),
+        "replace_table" => replace(app, from(args)?, tx),
         _ => Err(format!("There is no tool named {tool}.")),
     }
 }
@@ -343,8 +386,7 @@ fn with_results<T>(app: &App, i: usize, f: impl FnOnce(&Sheet, &Calc) -> T) -> T
     if i == app.open {
         return f(sheet, &app.calc);
     }
-    let mut calc = Calc::default();
-    calc.run(sheet, now_serial());
+    let calc = app.results(i);
     f(sheet, &calc)
 }
 
@@ -354,6 +396,7 @@ fn list(app: &App) -> Json {
             "id": d.id,
             "title": d.title,
             "used": used(&d.sheet).map(|r| r.to_string()),
+            "file": d.file.as_ref().map(|f| &f.path),
             "on_screen": i == app.open,
         })
     });
@@ -517,15 +560,30 @@ fn format(app: &mut App, a: Restyle, tx: &mut Tx) -> Reply {
     }
     let id = app.docs[i].id.clone();
     app.change_at(i, tx, |s| {
+        if let Some(cur) = a.currency {
+            s.set_currency(r, cur);
+        }
+        // A file's columns show one way, from top to bottom.
+        let shape = |c: &mut Column| {
+            if let Some(format) = a.format {
+                (c.format, c.money, c.decimals) = (format, Money::None, None);
+            }
+            c.decimals = a.decimals.unwrap_or(c.decimals);
+        };
+        let shaped = (a.format.is_some() || a.decimals.is_some()) && s.set_columns(r, shape);
         s.restyle(r, |st| {
             st.bold = a.bold.unwrap_or(st.bold);
             st.italic = a.italic.unwrap_or(st.italic);
             st.align = a.align.unwrap_or(st.align);
             st.color = a.color.unwrap_or(st.color);
             st.fill = a.fill.unwrap_or(st.fill);
+            if shaped {
+                return;
+            }
             if let Some(format) = a.format {
                 st.format = format;
                 st.decimals = None;
+                st.currency = a.currency;
             }
             st.decimals = a.decimals.unwrap_or(st.decimals);
         })
@@ -611,4 +669,24 @@ fn open(app: &mut App, a: Open, tx: &mut Tx) -> Reply {
     let id = app.docs[i].id.clone();
     app.select_doc(&id, tx);
     Ok(json!({"id": id}))
+}
+
+fn open_file(app: &mut App, a: OpenFile, tx: &mut Tx) -> Reply {
+    not_typing(app, app.open)?;
+    app.open_file(&a.path, tx)?;
+    if a.focus {
+        tx.focus_window("main");
+    }
+    Ok(json!({"id": app.doc().id}))
+}
+
+fn replace(app: &mut App, a: Replace, tx: &mut Tx) -> Reply {
+    let i = find(app, &a.id)?;
+    not_typing(app, i)?;
+    if app.docs[i].modified != a.had {
+        return Err("The table changed while this ran. Nothing was written; try again.".into());
+    }
+    let saved = Saved::parse(&a.table).ok_or("That isn’t a table.")?;
+    app.change_at(i, tx, |s| *s = saved.sheet());
+    report(app, &a.id, None)
 }

@@ -18,6 +18,8 @@ pub struct Theme {
     pub header: Color,
     pub text: Color,
     pub muted: Color,
+    /// `muted` on the sidebar, made of translucent text so a selected row's colour shows through.
+    pub secondary: Color,
     pub faint: Color,
     /// Lines between cells.
     pub line: Color,
@@ -45,6 +47,7 @@ pub fn theme(dark: bool) -> Theme {
             header: c(0x222224),
             text: c(0xF2F2F5),
             muted: c(0xA1A1A8),
+            secondary: Color::srgba(0xF2F2F59A),
             faint: c(0x75757C),
             line: c(0x2D2D30),
             edge: c(0x37373A),
@@ -66,6 +69,7 @@ pub fn theme(dark: bool) -> Theme {
             header: c(0xFBFBFC),
             text: c(0x1D1D1F),
             muted: c(0x6E6E73),
+            secondary: Color::srgba(0x1D1D1F9F),
             faint: c(0x98989D),
             line: c(0xEBEBEE),
             edge: c(0xE1E1E5),
@@ -231,6 +235,10 @@ pub mod icons {
         CLOUD r#"<path d="M6 15.5a3.75 3.75 0 0 1-.6-7.45 4.75 4.75 0 0 1 9.2.95 3.3 3.3 0 0 1-.35 6.5z"/>"#;
         LAPTOP r#"<rect x="4" y="4.5" width="12" height="8.5" rx="1.5"/><path d="M2.5 15.5h15"/>"#;
         SPARK r#"<path d="M8.5 3.5c.6 4 1.9 5.3 5.9 5.9-4 .6-5.3 1.9-5.9 5.9-.6-4-1.9-5.3-5.9-5.9 4-.6 5.3-1.9 5.9-5.9zM15.5 13v4M13.5 15h4"/>"#;
+        FUNNEL r#"<path stroke-width="2" d="M3 4.5h14l-5.5 6.5v5l-3-1.75V11z"/>"#;
+        TABLE r#"<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8.25h14M8 8.25V16"/>"#;
+        WARN r#"<path d="M10 3.75l7 12.5H3zM10 8.5v3.5M10 14.25h.01"/>"#;
+        UP r#"<path d="M6 12l4-4 4 4"/>"#;
         CLOSE r#"<path d="M6 6l8 8M14 6l-8 8"/>"#;
         CHECK r#"<path d="M4.5 10.5l3.5 3.5 7.5-8"/>"#;
     }

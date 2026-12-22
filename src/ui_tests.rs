@@ -396,6 +396,24 @@ fn renaming_updates_the_list_and_search_finds_it_by_its_cells() {
 }
 
 #[test]
+fn the_list_previews_what_formulas_in_the_first_column_show() {
+    let mut w = Window::blank();
+    w.keys("=C1\t\tBench press\n");
+    let id = w.rt.state.docs[0].id.clone();
+    let label = |w: &Window| {
+        w.rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("table-{id}")))
+            .and_then(|e| e.label)
+            .unwrap()
+    };
+    assert_eq!(label(&w), "Untitled, Bench press");
+    // Off screen, the table has no results of its own until it's opened.
+    w.click("table-budget");
+    assert_eq!(label(&w), "Untitled, Bench press");
+}
+
+#[test]
 fn a_saved_table_opens_as_it_was() {
     let mut prefs = Prefs::memory();
     let mut w = Window::open();
@@ -567,12 +585,12 @@ mod agent {
             ("read_table", json!({"table": id, "range": "A1:"}), "range"),
             (
                 "write_cells",
-                json!({"table": id, "start": "ZZ99999", "rows": [["a"], ["b"], ["c"]]}),
+                json!({"table": id, "start": "ZZ499999", "rows": [["a"], ["b"], ["c"]]}),
                 "past the last cell",
             ),
             (
                 "format_cells",
-                json!({"table": id, "range": "A2:ZZ100000", "bold": true}),
+                json!({"table": id, "range": "A2:ZZ500000", "bold": true}),
                 "too many",
             ),
             (
@@ -672,4 +690,249 @@ fn a_press_connects_an_installed_app_and_another_disconnects_it() {
     w.click("connect-Claude");
     assert!(!std::fs::read_to_string(&kept).unwrap().contains("Tables"));
     std::fs::remove_dir_all(&home).ok();
+}
+
+/// CSV files in the window.
+mod files {
+    use super::*;
+    use crate::engine::locale::{self, Dates, Locale};
+    use crate::engine::refs::MAX_ROWS;
+    use std::path::PathBuf;
+
+    const BOOKS: &str = "\
+date,client,currency,amount,paid
+2026-10-02,Nordlys,EUR,4200.00,yes
+2026-10-09,Harbour,GBP,3150.50,yes
+2026-10-21,Kestrel,USD,8800.00,no
+2026-11-14,Nordlys,EUR,1250.00,no
+";
+
+    /// A window on a file in a folder of its own.
+    struct Desk {
+        w: Window,
+        file: PathBuf,
+    }
+
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(self.file.parent().unwrap()).ok();
+        }
+    }
+
+    impl Desk {
+        fn on(name: &str, text: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("tables-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let rates = "date,currency,per_eur\n2026-10-01,USD,1.10\n2026-10-01,GBP,0.80\n";
+            std::fs::write(dir.join("rates.csv"), rates).unwrap();
+            let settings = "currency = \"EUR\"\nrates = \"rates.csv\"\n";
+            std::fs::write(dir.join(".tables.toml"), settings).unwrap();
+            let file = dir.join("books.csv");
+            std::fs::write(&file, text).unwrap();
+            let mut w = Window::open();
+            let path = file.clone();
+            w.rt.update(move |app, tx| app.open_file(&path, tx).unwrap());
+            w.frames(3);
+            Self { w, file }
+        }
+
+        fn text(&self) -> String {
+            std::fs::read_to_string(&self.file).unwrap()
+        }
+
+        fn view(&self) -> String {
+            std::fs::read_to_string(self.file.with_file_name("books.view.toml")).unwrap_or_default()
+        }
+
+        /// Has the window look at the disk, as it does by itself every so often.
+        fn look(&mut self) {
+            self.w.rt.update(|app, tx| app.files_changed(tx));
+            self.w.frames(2);
+        }
+
+        fn says(&self, text: &str) -> bool {
+            self.w
+                .rt
+                .elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        }
+    }
+
+    #[test]
+    fn an_edit_changes_one_cell_of_the_file_and_nothing_else() {
+        let mut d = Desk::on("edit", BOOKS);
+        assert_eq!(d.w.shown("D3"), "£3,150.50");
+        d.w.click_cell("D3");
+        d.w.keys("3200\n");
+        d.w.frames(60);
+        assert_eq!(d.text(), BOOKS.replace("3150.50", "3200.00"));
+        assert_eq!(d.view(), "", "nothing about its looks changed");
+        d.w.cmd('z');
+        d.w.frames(60);
+        assert_eq!(d.text(), BOOKS);
+    }
+
+    #[test]
+    fn a_selected_column_totals_each_currency_and_all_of_them_together() {
+        let mut d = Desk::on("totals", BOOKS);
+        d.w.click("col-3");
+        assert!(d.says("€5,450.00") && d.says("$8,800.00"));
+        // 5450 + 3150.5 / 0.8 + 8800 / 1.1
+        assert!(d.says("€17,388.13"), "at the rate on each row's date");
+        assert!(d.says("at each row’s date"));
+    }
+
+    #[test]
+    fn a_change_by_another_program_shows_and_can_be_undone() {
+        let mut d = Desk::on("reload", BOOKS);
+        std::fs::write(&d.file, BOOKS.replace("Harbour", "Harbour & Finch")).unwrap();
+        d.look();
+        assert_eq!(d.w.shown("B3"), "Harbour & Finch");
+        d.w.cmd('z');
+        d.w.frames(60);
+        assert_eq!(d.text(), BOOKS);
+    }
+
+    #[test]
+    fn an_edit_that_meets_another_programs_is_kept_beside_the_file() {
+        let mut d = Desk::on("both", BOOKS);
+        d.w.click_cell("B2");
+        d.w.keys("Mine\n");
+        let theirs = BOOKS.replace("Kestrel", "Theirs");
+        std::fs::write(&d.file, &theirs).unwrap();
+        d.w.frames(60);
+        d.look();
+        assert_eq!(d.text(), theirs);
+        assert_eq!(d.w.shown("B4"), "Theirs");
+        let dir = std::fs::read_dir(d.file.parent().unwrap()).unwrap();
+        let aside = dir
+            .flatten()
+            .find(|f| f.file_name().to_string_lossy().contains("yours"))
+            .expect("the losing version is kept");
+        assert!(
+            std::fs::read_to_string(aside.path())
+                .unwrap()
+                .contains("Mine")
+        );
+        assert!(d.w.rt.state.trouble.is_some());
+    }
+
+    #[test]
+    fn a_filter_hides_rows_here_and_not_in_the_file() {
+        let mut d = Desk::on("filter", BOOKS);
+        d.w.click_cell("C3");
+        d.w.rt.update(|app, tx| {
+            app.command("filter:2:EUR", tx);
+        });
+        d.w.frames(2);
+        let hidden = d.w.rt.state.calc.hidden().clone();
+        assert!(hidden.contains(2) && hidden.contains(3) && !hidden.contains(4));
+        d.w.click_cell("D2");
+        d.w.press(Key::Down, Mods::NONE);
+        assert_eq!(d.w.selected(), "D5", "arrows pass over hidden rows");
+        d.w.frames(60);
+        assert_eq!(d.text(), BOOKS);
+        assert!(d.view().contains("filter"), "{}", d.view());
+        d.w.rt.update(|app, tx| {
+            app.command("unfilter:2", tx);
+        });
+        d.w.frames(60);
+        assert_eq!(d.view(), "");
+    }
+
+    #[test]
+    fn frozen_columns_stay_while_the_rest_scrolls() {
+        let mut wide = String::from("name");
+        for c in 1..40 {
+            wide += &format!(",column {c}");
+        }
+        wide += "\nfirst";
+        for c in 1..40 {
+            wide += &format!(",value {c}");
+        }
+        let mut d = Desk::on("freeze", &(wide + "\n"));
+        d.w.click_cell("A2");
+        d.w.rt.update(|app, tx| {
+            app.command("freeze", tx);
+        });
+        for _ in 0..38 {
+            d.w.press(Key::Right, Mods::NONE);
+        }
+        d.w.frames(60);
+        assert!(d.says("first") && d.says("value 38") && !d.says("value 2"));
+        // Pressing the frozen column finds it, not what scrolled under it.
+        let (x, y) = d.w.rt.find("A2").unwrap();
+        d.w.drag((x, y), (x, y));
+        assert_eq!(d.w.selected(), "A2");
+    }
+
+    #[test]
+    fn find_goes_from_one_cell_to_the_next() {
+        let mut d = Desk::on("find", BOOKS);
+        d.w.cmd('f');
+        d.w.keys("nord");
+        d.w.frames(2);
+        assert_eq!(d.w.selected(), "B2");
+        assert!(d.says("1 of 2"));
+        d.w.press(Key::Enter, Mods::NONE);
+        assert_eq!(d.w.selected(), "B5");
+        d.w.press(Key::Escape, Mods::NONE);
+        d.w.frames(2);
+        assert!(d.w.rt.state.find.is_none());
+    }
+
+    #[test]
+    fn what_is_typed_in_the_local_style_is_kept_in_the_files() {
+        let belgian = Locale {
+            decimal: ',',
+            group: '.',
+            dates: Dates::Slashes,
+            month_first: false,
+            ..Locale::US
+        };
+        let mut d = Desk::on("style", BOOKS);
+        locale::with(belgian, || {
+            d.w.click_cell("D2");
+            d.w.keys("1.234,56\n");
+            d.w.click_cell("A2");
+            d.w.keys("3/12/2026\n");
+            d.w.frames(60);
+        });
+        let line = "2026-12-03,Nordlys,EUR,1234.56,yes";
+        assert_eq!(d.text().lines().nth(1), Some(line));
+    }
+
+    #[test]
+    fn a_formula_beside_the_data_is_kept_with_its_result_in_the_file() {
+        let mut d = Desk::on("formula", BOOKS);
+        d.w.click_cell("F1");
+        d.w.keys("in_eur\n=SUMIN(\"EUR\",[@amount],[@date])\n");
+        d.w.frames(60);
+        assert_eq!(
+            d.text().lines().nth(1),
+            Some("2026-10-02,Nordlys,EUR,4200.00,yes,4200")
+        );
+        assert!(d.view().contains("SUMIN"), "{}", d.view());
+        d.look();
+        assert_eq!(d.w.input("F2"), "=SUMIN(\"EUR\",[@amount],[@date])");
+    }
+
+    #[test]
+    fn an_agent_edits_a_file_by_its_path() {
+        let mut d = Desk::on("agent", BOOKS);
+        d.w.click("new");
+        let opened =
+            d.w.agent("open_file", serde_json::json!({"path": d.file}))
+                .unwrap();
+        let id = opened["id"].as_str().unwrap().to_string();
+        let wrote = d.w.agent(
+            "write_cells",
+            serde_json::json!({"table": id, "start": "E4", "rows": [["yes"]]}),
+        );
+        assert!(wrote.is_ok(), "{wrote:?}");
+        d.w.frames(60);
+        assert!(d.text().contains("8800.00,yes"));
+        assert!(d.w.rt.state.sheet().rows() < MAX_ROWS);
+    }
 }

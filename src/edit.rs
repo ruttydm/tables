@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::engine::functions::{COMMON, FUNCTIONS, Function};
 use crate::engine::parse::{self, Tok};
 use crate::engine::refs::Reference;
-use crate::engine::{Pos, Rect};
+use crate::engine::{Pos, Rect, locale, value};
 use crate::grid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +45,13 @@ impl App {
     pub fn begin_edit(&mut self, place: Place, typed: Option<&str>, tx: &mut Tx) {
         let pos = self.sel().active;
         self.popover = None;
-        let text = typed.unwrap_or_else(|| self.sheet().input(pos)).to_string();
+        // The rest of a formula's block is edited where the formula is.
+        let from = self.calc.spilled_from(pos).filter(|_| typed.is_none());
+        let pos = from.unwrap_or(pos);
+        let text = match typed {
+            Some(t) => t.to_string(),
+            None => value::untyped(self.sheet().input(pos), &locale::current()),
+        };
         let end = text.len();
         self.input = TextEdit::new(text);
         self.input.set_caret(end);
@@ -66,8 +72,10 @@ impl App {
     /// Keeps what was typed. Without an edit in progress, does nothing.
     pub fn commit(&mut self, tx: &mut Tx) {
         let Some(e) = self.editing.take() else { return };
-        let text = tidy(&self.input.text);
-        if text != self.sheet().input(e.pos) {
+        let style = locale::current();
+        let before = value::untyped(self.sheet().input(e.pos), &style);
+        let text = tidy(&value::typed(&self.input.text, &style));
+        if self.input.text != before {
             self.change(tx, |s| s.enter(e.pos, &text));
         }
         tx.blur();
@@ -216,8 +224,7 @@ impl App {
                 if can_point {
                     let continuing = e.pointed.is_some();
                     let (a, b) = if continuing { e.point } else { (e.pos, e.pos) };
-                    let sheet = self.sheet();
-                    let to = grid::step(sheet, b, step);
+                    let to = grid::step(self, b, step);
                     self.point_at(if ev.mods.shift && continuing { a } else { to }, to, tx);
                     grid::reveal(self, to, tx);
                 } else if self.input.text.starts_with('=') {
@@ -290,12 +297,16 @@ pub fn tidy(input: &str) -> String {
     let mut out = String::from("=");
     let mut last = 0;
     let mut open = 0usize;
-    for t in tokens {
+    let calls: Vec<bool> = (0..tokens.len())
+        .map(|i| tokens.get(i + 1).is_some_and(|t| t.tok == Tok::Open))
+        .collect();
+    for (t, call) in tokens.into_iter().zip(calls) {
         out.push_str(&body[last..t.span.start]);
         last = t.span.end;
         match &t.tok {
             Tok::Ref(r) => out.push_str(&r.to_string()),
-            Tok::Name(n) => out.push_str(n),
+            // Other names are columns, written as their headings are.
+            Tok::Name(n) if call || matches!(n.as_str(), "TRUE" | "FALSE") => out.push_str(n),
             _ => out.push_str(&body[t.span]),
         }
         match t.tok {
@@ -320,6 +331,7 @@ mod tests {
             tidy("=if(a1>1, \"yes (ok\", round(b$2"),
             "=IF(A1>1, \"yes (ok\", ROUND(B$2))"
         );
+        assert_eq!(tidy("=sum(price)*[@fx]&true"), "=SUM(price)*[@fx]&TRUE");
         assert_eq!(tidy("=\"open"), "=\"open");
         assert_eq!(tidy("sum(a1"), "sum(a1");
     }

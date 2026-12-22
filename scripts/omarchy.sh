@@ -27,12 +27,20 @@ cat > "$entry" <<ENTRY
 Type=Application
 Name=Tables
 Comment=A small, quick spreadsheet
-Exec="$bin"
+Exec="$bin" %F
 Icon=app.tables
 Terminal=false
+MimeType=text/csv;text/tab-separated-values;
 Categories=Office;Spreadsheet;
 Keywords=spreadsheet;csv;table;
 StartupWMClass=app.tables
 ENTRY
 update-desktop-database "$data/applications" 2>/dev/null || true
 echo "Tables is in the launcher, and at $bin"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "Add ~/.local/bin to your PATH to use it from a terminal." ;;
+esac
+echo "Next, if you like:"
+echo "  tables fx update         fetch exchange rates from the European Central Bank"
+echo "  tables skill --install   teach your coding agents the command line"
