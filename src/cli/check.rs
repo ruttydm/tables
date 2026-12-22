@@ -53,7 +53,8 @@ fn gather(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         out.push(path.into());
         return Ok(());
     }
-    let read = std::fs::read_dir(path).map_err(|e| format!("Can’t read {}: {e}", path.display()))?;
+    let read =
+        std::fs::read_dir(path).map_err(|e| format!("Can’t read {}: {e}", path.display()))?;
     let mut inside: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
     inside.sort();
     for p in inside {
@@ -108,11 +109,15 @@ pub fn run(a: &Args) -> Done {
             }
             Err(e) => found.add(Level::Error, "unreadable", None, e),
         }
-        found.0.sort_by_key(|f| (f.level, f.kind, f.at.map(|p| (p.row, p.col))));
+        found
+            .0
+            .sort_by_key(|f| (f.level, f.kind, f.at.map(|p| (p.row, p.col))));
         errors += found.0.iter().filter(|f| f.level == Level::Error).count();
         warnings += found.0.iter().filter(|f| f.level == Level::Warning).count();
         if a.has("json") {
-            replies.push(json!({"file": name, "problems": found.0.iter().map(reply).collect::<Vec<_>>()}));
+            replies.push(
+                json!({"file": name, "problems": found.0.iter().map(reply).collect::<Vec<_>>()}),
+            );
             continue;
         }
         if found.0.is_empty() {
@@ -132,13 +137,18 @@ pub fn run(a: &Args) -> Done {
                 Level::Note => text::dim("note   "),
             };
             let at = f.at.map_or(String::new(), |p| {
-                let label = source.as_ref().map_or(String::new(), |s| format!(" {}", s.name(p.col)));
+                let label = source
+                    .as_ref()
+                    .map_or(String::new(), |s| format!(" {}", s.name(p.col)));
                 format!("{p}{label}: ")
             });
             text::out(&format!("  {mark}  {at}{}\n", f.text));
         }
         for (kind, n) in seen.iter().filter(|(_, n)| **n > each) {
-            text::out(&text::dim(&format!("           and {} more: {kind}\n", n - each)));
+            text::out(&text::dim(&format!(
+                "           and {} more: {kind}\n",
+                n - each
+            )));
         }
     }
     if a.has("json") {
@@ -187,11 +197,21 @@ fn headings(s: &Source, out: &mut Findings) {
         let h = s.heading(c);
         let at = Pos::new(c, 0);
         if h.is_empty() {
-            if s.data_rows().any(|r| !s.sheet.input(Pos::new(c, r)).is_empty()) {
-                out.add(Level::Warning, "headings", at, "This column has data but no heading.".into());
+            if s.data_rows()
+                .any(|r| !s.sheet.input(Pos::new(c, r)).is_empty())
+            {
+                out.add(
+                    Level::Warning,
+                    "headings",
+                    at,
+                    "This column has data but no heading.".into(),
+                );
             }
         } else if let Some(first) = seen.get(&h.to_lowercase()) {
-            let text = format!("Column {} is also called {h:?}. Names mean the first.", col_name(*first));
+            let text = format!(
+                "Column {} is also called {h:?}. Names mean the first.",
+                col_name(*first)
+            );
             out.add(Level::Warning, "headings", at, text);
         } else {
             seen.insert(h.to_lowercase(), c);
@@ -211,7 +231,12 @@ fn formulas(s: &Source, out: &mut Findings) {
             ErrorKind::Rate => "missing rates",
             _ => "formula errors",
         };
-        out.add(Level::Error, kind, *p, format!("{} in {input}. {}", e.text(), e.explain()));
+        out.add(
+            Level::Error,
+            kind,
+            *p,
+            format!("{} in {input}. {}", e.text(), e.explain()),
+        );
     }
 }
 
@@ -244,7 +269,12 @@ fn values(s: &Source, out: &mut Findings) {
         for p in bad {
             let input = s.sheet.input(p);
             let what = if dates { "a date" } else { "a number" };
-            out.add(Level::Warning, "odd values", p, format!("{input:?} isn’t {what}, unlike the rest of the column."));
+            out.add(
+                Level::Warning,
+                "odd values",
+                p,
+                format!("{input:?} isn’t {what}, unlike the rest of the column."),
+            );
         }
     }
 }
@@ -257,7 +287,10 @@ fn currencies(s: &Source, out: &mut Findings) {
         };
         let mut bare = Vec::new();
         for r in s.data_rows() {
-            if s.calc.value(Pos::new(*c, r)).number().is_some_and(|n| n != 0.0)
+            if s.calc
+                .value(Pos::new(*c, r))
+                .number()
+                .is_some_and(|n| n != 0.0)
                 && s.sheet.currency_at(from, r).is_none()
             {
                 bare.push(r);
@@ -265,7 +298,12 @@ fn currencies(s: &Source, out: &mut Findings) {
         }
         for r in bare {
             let text = format!("This amount has no currency: {} is empty.", s.name(from));
-            out.add(Level::Warning, "amounts without a currency", Pos::new(*c, r), text);
+            out.add(
+                Level::Warning,
+                "amounts without a currency",
+                Pos::new(*c, r),
+                text,
+            );
         }
         if !asked.contains(&from) {
             asked.push(from);
@@ -278,7 +316,10 @@ fn currencies(s: &Source, out: &mut Findings) {
                 }
             }
             for (code, (r, n)) in unknown {
-                let text = format!("{code} isn’t a currency code Tables knows ({}).", count(n, "row"));
+                let text = format!(
+                    "{code} isn’t a currency code Tables knows ({}).",
+                    count(n, "row")
+                );
                 out.add(Level::Note, "unknown currencies", Pos::new(from, r), text);
             }
         }
@@ -328,7 +369,10 @@ fn conversions(s: &Source, tolerance: f64, out: &mut Findings) {
         } else {
             "it has several date columns"
         };
-        let text = format!("Can’t check {} against exchange rates: {why}.", names.join(", "));
+        let text = format!(
+            "Can’t check {} against exchange rates: {why}.",
+            names.join(", ")
+        );
         out.add(Level::Note, "unchecked conversions", None, text);
         return;
     };
@@ -336,7 +380,8 @@ fn conversions(s: &Source, tolerance: f64, out: &mut Findings) {
         let mut missing: BTreeMap<Cur, (u32, usize)> = BTreeMap::new();
         for r in s.data_rows() {
             let (a, b) = (Pos::new(from, r), Pos::new(to_col, r));
-            let (Value::Money(n, cur), Some(given)) = (s.calc.value(a), s.calc.value(b).number()) else {
+            let (Value::Money(n, cur), Some(given)) = (s.calc.value(a), s.calc.value(b).number())
+            else {
                 continue;
             };
             if n == 0.0 {
@@ -350,7 +395,11 @@ fn conversions(s: &Source, tolerance: f64, out: &mut Findings) {
             let off = (due - given).abs();
             if off > due.abs() * tolerance && off > 0.02 {
                 let show = |n: f64, c| value::display(&Value::Money(n, c), Format::Currency, None);
-                let far = if due == 0.0 { 0.0 } else { (given / due - 1.0) * 100.0 };
+                let far = if due == 0.0 {
+                    0.0
+                } else {
+                    (given / due - 1.0) * 100.0
+                };
                 let text = format!(
                     "{} is {}, but {} at {} (rate of {}) is {}: {}{}% off.",
                     s.name(to_col),
@@ -366,7 +415,10 @@ fn conversions(s: &Source, tolerance: f64, out: &mut Findings) {
             }
         }
         for (cur, (r, n)) in missing {
-            let text = format!("No rate for {cur} here, so {} can’t be checked.", count(n, "amount"));
+            let text = format!(
+                "No rate for {cur} here, so {} can’t be checked.",
+                count(n, "amount")
+            );
             out.add(Level::Note, "missing rates", Pos::new(from, r), text);
         }
     }

@@ -23,7 +23,7 @@ pub type Done = Result<u8, String>;
 const WHERE: Flag = flag(
     "where",
     "TEST",
-    "Only rows that pass, such as currency=USD, amount>=100, name~coffee or status!=paid. Repeat to require several (-w)",
+    "Only rows that pass, such as currency=USD, amount>=100, name~coffee, status!=paid or currency=EUR|USD. Repeat to require several (-w)",
 );
 const COLS: Flag = flag("cols", "NAMES", "Only these columns, separated by commas");
 const JSON: Flag = flag("json", "", "Write JSON, with exact values");
@@ -44,10 +44,18 @@ pub const COMMANDS: &[Command] = &[
         flags: &[
             &COLS,
             &WHERE,
-            &flag("sort", "COLUMN", "Order by a column, or -COLUMN for largest first"),
+            &flag(
+                "sort",
+                "COLUMN",
+                "Order by a column, or -COLUMN for largest first",
+            ),
             &IN,
             &DATE,
-            &flag("limit", "N", "How many rows to print, 0 for all. Default: 40 (-n)"),
+            &flag(
+                "limit",
+                "N",
+                "How many rows to print, 0 for all. Default: 40 (-n)",
+            ),
             &flag("tail", "", "The last rows instead of the first"),
             &flag("formulas", "", "Formulas instead of their results"),
             &flag("raw", "", "Values as the file has them, without styles"),
@@ -76,7 +84,11 @@ pub const COMMANDS: &[Command] = &[
         takes: "FILE COLUMN…",
         about: "Total columns, each currency on its own",
         flags: &[
-            &flag("by", "COLUMN", "A total for each value of a column. Repeat for more"),
+            &flag(
+                "by",
+                "COLUMN",
+                "A total for each value of a column. Repeat for more",
+            ),
             &WHERE,
             &IN,
             &DATE,
@@ -117,7 +129,11 @@ pub const COMMANDS: &[Command] = &[
         takes: "FILE COLUMN=VALUE…",
         about: "Add a row under the data",
         flags: &[
-            &flag("from", "CSV", "Add every row of a file with the same headings, or - for standard input"),
+            &flag(
+                "from",
+                "CSV",
+                "Add every row of a file with the same headings, or - for standard input",
+            ),
             &DRY,
             &JSON,
         ],
@@ -145,12 +161,28 @@ pub const COMMANDS: &[Command] = &[
         takes: "FILE COLUMN",
         about: "Add a worked out column, or change how one looks",
         flags: &[
-            &flag("formula", "FORMULA", "Works out every row, such as =[@quantity]*[@price]"),
-            &flag("format", "TYPE", "auto, text, number, currency, percent, date or datetime"),
-            &flag("currency", "CUR|COLUMN", "The currency its amounts are in, or the column that says"),
+            &flag(
+                "formula",
+                "FORMULA",
+                "Works out every row, such as =[@quantity]*[@price]",
+            ),
+            &flag(
+                "format",
+                "TYPE",
+                "auto, text, number, currency, percent, date or datetime",
+            ),
+            &flag(
+                "currency",
+                "CUR|COLUMN",
+                "The currency its amounts are in, or the column that says",
+            ),
             &flag("decimals", "N", "How many decimals to show"),
             &flag("width", "N", "Its width, or auto"),
-            &flag("filter", "TEST", "Show only rows that pass in the app, or none"),
+            &flag(
+                "filter",
+                "TEST",
+                "Show only rows that pass in the app, or none",
+            ),
             &flag("hide", "", "Leave it out of the app and pictures"),
             &flag("unhide", "", "Show it again"),
             &flag("remove", "", "Take it out, with its data"),
@@ -176,9 +208,17 @@ pub const COMMANDS: &[Command] = &[
         takes: "FILE|FOLDER…",
         about: "Look for mistakes: errors, mixed currencies, missing rates, odd values",
         flags: &[
-            &flag("tolerance", "PERCENT", "How far a converted column may be from the rate. Default: 2"),
+            &flag(
+                "tolerance",
+                "PERCENT",
+                "How far a converted column may be from the rate. Default: 2",
+            ),
             &flag("strict", "", "End with status 1 for warnings too"),
-            &flag("each", "N", "How many of the same problem to list. Default: 5"),
+            &flag(
+                "each",
+                "N",
+                "How many of the same problem to list. Default: 5",
+            ),
             &JSON,
         ],
         examples: &["tables check prices.csv", "tables check finance/ --strict"],
@@ -189,7 +229,11 @@ pub const COMMANDS: &[Command] = &[
         takes: "FILE [REVISION|FILE]",
         about: "What changed since the last commit, a revision or another file, cell by cell",
         flags: &[&JSON],
-        examples: &["tables diff prices.csv", "tables diff prices.csv main~3", "tables diff old.csv new.csv"],
+        examples: &[
+            "tables diff prices.csv",
+            "tables diff prices.csv main~3",
+            "tables diff old.csv new.csv",
+        ],
         run: diff::run,
     },
     Command {
@@ -197,13 +241,21 @@ pub const COMMANDS: &[Command] = &[
         takes: "FILE [RANGE]",
         about: "Draw a table as a PNG, to check it by eye",
         flags: &[
-            &flag("out", "PNG", "Where to write it. Default: beside a temporary folder, printed when done (-o)"),
+            &flag(
+                "out",
+                "PNG",
+                "Where to write it. Default: a temporary file, whose name is printed (-o)",
+            ),
             &COLS,
             &WHERE,
             &flag("limit", "N", "How many rows to draw. Default: 50 (-n)"),
             &flag("changes", "", "Mark what changed since the last commit"),
             &flag("since", "REVISION", "Mark what changed since a revision"),
-            &flag("theme", "NAME", "light, dark, desktop or an Omarchy theme's folder. Default: desktop"),
+            &flag(
+                "theme",
+                "NAME",
+                "light, dark, desktop or an Omarchy theme's folder. Default: desktop",
+            ),
             &flag("scale", "N", "Pixels per point. Default: 2"),
             &flag("all", "", "Hidden columns and filtered rows too"),
         ],
@@ -234,7 +286,11 @@ pub const COMMANDS: &[Command] = &[
         takes: "[update | [AMOUNT] FROM TO [DAY]]",
         about: "Exchange rates: which there are, a conversion, or a download of the ECB's",
         flags: &[&JSON],
-        examples: &["tables fx", "tables fx update", "tables fx 250 USD EUR 2026-03-31"],
+        examples: &[
+            "tables fx",
+            "tables fx update",
+            "tables fx 250 USD EUR 2026-03-31",
+        ],
         run: money::fx,
     },
     Command {
@@ -262,7 +318,11 @@ pub const COMMANDS: &[Command] = &[
         name: "skill",
         takes: "",
         about: "Print instructions for coding agents, or install them",
-        flags: &[&flag("install", "", "Put them where Claude Code and Codex look for skills")],
+        flags: &[&flag(
+            "install",
+            "",
+            "Put them where Claude Code and Codex look for skills",
+        )],
         examples: &["tables skill --install"],
         run: setup::skill,
     },

@@ -141,7 +141,11 @@ pub fn parse_typed(s: &str, month_first: bool) -> Option<f64> {
         return valid(num(y)?, num(m)?, num(d)?);
     }
     if let Some([a, b, y]) = split('/').or_else(|| {
-        if month_first { None } else { split('.').or_else(|| split('-')) }
+        if month_first {
+            None
+        } else {
+            split('.').or_else(|| split('-'))
+        }
     }) {
         let (m, d) = if month_first { (a, b) } else { (b, a) };
         let year = match y.len() {
@@ -200,11 +204,7 @@ pub fn iso(serial: f64) -> String {
     }
 }
 
-/// A date in the person's style, with the time when the serial has one.
-pub fn display(serial: f64) -> Option<String> {
-    display_in(serial, &super::locale::current())
-}
-
+/// A date in a style, with the time when the serial has one.
 pub fn display_in(serial: f64, l: &Locale) -> Option<String> {
     let (y, m, d) = civil(serial)?;
     let date = match l.dates {

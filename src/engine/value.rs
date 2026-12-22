@@ -125,9 +125,7 @@ impl Value {
             Self::Num(n) | Self::Money(n, _) => Ok(*n),
             Self::Bool(b) => Ok(f64::from(u8::from(*b))),
             Self::Err(e) => Err(*e),
-            Self::Text(s) => match parse_literal(s).0 {
-                v => v.number().ok_or(ErrorKind::Value),
-            },
+            Self::Text(s) => parse_literal(s).0.number().ok_or(ErrorKind::Value),
         }
     }
 
@@ -274,10 +272,10 @@ pub fn split_amount(s: &str) -> Option<(bool, Cur, &str)> {
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
     for (symbol, code) in SYMBOLS {
-        for digits in [rest.strip_prefix(symbol), rest.strip_suffix(symbol)]
-            .into_iter()
-            .flatten()
-        {
+        let bare = rest
+            .strip_prefix(symbol)
+            .or_else(|| rest.strip_suffix(symbol));
+        if let Some(digits) = bare {
             let digits = digits.trim();
             let (minus, digits) = match digits.strip_prefix(['-', '−']) {
                 Some(d) if !neg => (true, d.trim_start()),

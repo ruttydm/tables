@@ -41,22 +41,15 @@ const OPS: [(&str, Op); 11] = [
 ];
 
 impl Filter {
-    pub fn is(value: &str) -> Self {
-        Self {
-            op: Op::Is,
-            values: vec![value.into()],
-        }
-    }
-
-    /// `> 100`, `USD`, or `one of: EUR | USD`.
+    /// `> 100`, `paid`, or any of several: `EUR | USD`.
     pub fn parse(s: &str) -> Self {
         let s = s.trim();
         let (op, rest) = OPS
             .iter()
             .find_map(|(sign, op)| s.strip_prefix(sign).map(|r| (*op, r)))
             .unwrap_or((Op::Is, s));
-        let values = if matches!(op, Op::Is | Op::Not) && rest.contains(" | ") {
-            rest.split(" | ").map(|v| v.trim().to_string()).collect()
+        let values = if matches!(op, Op::Is | Op::Not) && rest.contains('|') {
+            rest.split('|').map(|v| v.trim().to_string()).collect()
         } else {
             vec![rest.trim().to_string()]
         };
@@ -156,7 +149,15 @@ mod tests {
         assert!(pass("~ COFFEE", "Best coffee") && pass("!~ tea", "Coffee"));
         assert!(pass("=", "") && !pass("=", "x") && pass("!=", "x"));
         let (name, f) = Filter::split("net amount >= 10").unwrap();
-        assert_eq!((name, f.op, f.values), ("net amount", Op::AtLeast, vec!["10".to_string()]));
-        assert_eq!(Filter::parse(&Filter::parse("a | b").to_string()).values.len(), 2);
+        assert_eq!(
+            (name, f.op, f.values),
+            ("net amount", Op::AtLeast, vec!["10".to_string()])
+        );
+        assert_eq!(
+            Filter::parse(&Filter::parse("a | b").to_string())
+                .values
+                .len(),
+            2
+        );
     }
 }

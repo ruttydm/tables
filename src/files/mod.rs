@@ -276,7 +276,8 @@ impl Table {
     /// the notes a person keeps in it stay.
     pub fn save(&mut self, sheet: &Sheet, calc: &Calc) -> Result<bool, String> {
         let (bytes, view) = self.contents(sheet, calc);
-        let wrong = |p: &Path, e: io::Error| format!("Can’t save {}: {}", p.display(), plain_error(&e));
+        let wrong =
+            |p: &Path, e: io::Error| format!("Can’t save {}: {}", p.display(), plain_error(&e));
         let old = std::fs::read(&self.path).ok();
         let changed = old.as_deref() != Some(&bytes[..]);
         if changed {
@@ -310,10 +311,14 @@ impl Table {
     pub fn save_aside(&self, sheet: &Sheet, calc: &Calc, when: &str) -> Result<PathBuf, String> {
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let ext = self.path.extension().unwrap_or_default().to_string_lossy();
-        let mut to = self.path.with_file_name(format!("{stem} (yours, {when}).{ext}"));
+        let mut to = self
+            .path
+            .with_file_name(format!("{stem} (yours, {when}).{ext}"));
         let mut n = 2;
         while to.exists() {
-            to = self.path.with_file_name(format!("{stem} (yours, {when} {n}).{ext}"));
+            to = self
+                .path
+                .with_file_name(format!("{stem} (yours, {when} {n}).{ext}"));
             n += 1;
         }
         let (bytes, view) = self.contents(sheet, calc);
@@ -361,7 +366,12 @@ pub fn fit(sheet: &Sheet, calc: &Calc, wide: impl Fn(&str, bool) -> f32) -> BTre
                     _ => text = f32::max(text, len),
                 }
             }
-            (c, (text.min(MOST).max(number) + PADDING).clamp(56.0, 420.0).round())
+            (
+                c,
+                (text.min(MOST).max(number) + PADDING)
+                    .clamp(56.0, 420.0)
+                    .round(),
+            )
         })
         .collect()
 }

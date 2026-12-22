@@ -244,7 +244,10 @@ impl Area {
     }
 
     /// The filled cells by offset, column by column.
-    pub fn filled<'s>(&'s self, env: &'s Env<'_>) -> Box<dyn Iterator<Item = ((u32, u32), &'s Value)> + 's> {
+    pub fn filled<'s>(
+        &'s self,
+        env: &'s Env<'_>,
+    ) -> Box<dyn Iterator<Item = ((u32, u32), &'s Value)> + 's> {
         match self {
             Self::Range(a) => {
                 let min = a.min;
@@ -370,7 +373,11 @@ impl Env<'_> {
     fn named(&self, name: &str, this: bool) -> Res<Arg> {
         if !this {
             let locals = self.locals.borrow();
-            if let Some((_, a)) = locals.iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            if let Some((_, a)) = locals
+                .iter()
+                .rev()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            {
                 return Ok(a.clone());
             }
         }
@@ -405,7 +412,10 @@ impl Env<'_> {
         Ok(Arg::Array(Rc::new(Grid::new(
             rect.cols(),
             rect.rows(),
-            |c, r| book.calc.value(Pos::new(rect.min.col + c, rect.min.row + r)),
+            |c, r| {
+                book.calc
+                    .value(Pos::new(rect.min.col + c, rect.min.row + r))
+            },
         )?)))
     }
 
@@ -427,8 +437,8 @@ impl Env<'_> {
         let shape = |a: &Option<Area>| a.as_ref().map_or((1, 1), |a| a.clipped(self));
         let ((ac, ar), (bc, br)) = (shape(&x), shape(&y));
         let fixed = (self.scalar(a), self.scalar(b));
-        let cell = |area: &Option<Area>, fixed: &Value, (w, h): (u32, u32), c: u32, r: u32| {
-            match area {
+        let cell =
+            |area: &Option<Area>, fixed: &Value, (w, h): (u32, u32), c: u32, r: u32| match area {
                 None => fixed.clone(),
                 Some(area) => {
                     let (c, r) = (if w == 1 { 0 } else { c }, if h == 1 { 0 } else { r });
@@ -438,8 +448,7 @@ impl Env<'_> {
                         Value::Err(ErrorKind::NA)
                     }
                 }
-            }
-        };
+            };
         Ok(Arg::Array(Rc::new(Grid::new(
             ac.max(bc),
             ar.max(br),

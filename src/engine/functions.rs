@@ -378,7 +378,11 @@ impl Args<'_, '_> {
         };
         Ok(hits
             .into_iter()
-            .filter(|(x, y)| pairs.iter().all(|(r, c)| c.matches(&r.get(self.env, *x, *y))))
+            .filter(|(x, y)| {
+                pairs
+                    .iter()
+                    .all(|(r, c)| c.matches(&r.get(self.env, *x, *y)))
+            })
             .collect())
     }
 
@@ -405,6 +409,7 @@ impl Args<'_, '_> {
     }
 
     /// A date in each row of `i`, or one date for all.
+    #[expect(clippy::type_complexity)]
     fn dates(&self, i: usize) -> Res<Box<dyn Fn(u32, u32) -> Res<f64> + '_>> {
         let area = self.area(i)?;
         let one = area.shape() == (1, 1);
@@ -436,9 +441,7 @@ impl Args<'_, '_> {
         if !vertical && r.rows() != 1 {
             return Err(ErrorKind::NA);
         }
-        let mut cells = r
-            .filled(self.env)
-            .filter(|(_, v)| kind(v) == kind(want));
+        let mut cells = r.filled(self.env).filter(|(_, v)| kind(v) == kind(want));
         let found = if approx {
             cells.take_while(|(_, v)| v.compare(want).is_le()).last()
         } else {
@@ -527,13 +530,10 @@ impl Criterion {
                 matches!(&self.want, Value::Empty)
                     || matches!(&self.want, Value::Text(s) if s.is_empty())
             }
-            (None, _) => {
-                same(v, &self.want)
-            }
+            (None, _) => same(v, &self.want),
         };
-        let ordered = |f: fn(Ordering) -> bool| {
-            kind(v) == kind(&self.want) && f(v.compare(&self.want))
-        };
+        let ordered =
+            |f: fn(Ordering) -> bool| kind(v) == kind(&self.want) && f(v.compare(&self.want));
         match self.op {
             Ordering3::Eq => same,
             Ordering3::Ne => !same,
@@ -625,14 +625,14 @@ fn check_len(n: usize) -> Res<()> {
 fn lifts(name: &str, i: usize) -> bool {
     match name {
         "ABS" | "SIGN" | "INT" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "TRUNC" | "CEILING"
-        | "FLOOR" | "MROUND" | "MOD" | "SQRT" | "POWER" | "EXP" | "LN" | "LOG" | "LOG10" | "SIN"
-        | "COS" | "TAN" | "IF" | "IFS" | "SWITCH" | "IFERROR" | "IFNA" | "NOT" | "ISBLANK"
-        | "ISNUMBER" | "ISTEXT" | "ISERROR" | "ISNA" | "ISEVEN" | "ISODD" | "LEFT" | "RIGHT"
-        | "MID" | "LEN" | "UPPER" | "LOWER" | "PROPER" | "TRIM" | "SUBSTITUTE" | "REPT" | "FIND"
-        | "SEARCH" | "EXACT" | "VALUE" | "TEXT" | "TEXTBEFORE" | "TEXTAFTER" | "DATE" | "YEAR"
-        | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "WEEKDAY" | "DAYS" | "EDATE" | "EOMONTH"
-        | "QUARTER" | "ISOWEEKNUM" | "WEEKNUM" | "DATEDIF" | "DATEVALUE" | "YEARFRAC" | "WORKDAY"
-        | "NETWORKDAYS" | "FX" | "MONEY" | "CURRENCY" => true,
+        | "FLOOR" | "MROUND" | "MOD" | "SQRT" | "POWER" | "EXP" | "LN" | "LOG" | "LOG10"
+        | "SIN" | "COS" | "TAN" | "IF" | "IFS" | "SWITCH" | "IFERROR" | "IFNA" | "NOT"
+        | "ISBLANK" | "ISNUMBER" | "ISTEXT" | "ISERROR" | "ISNA" | "ISEVEN" | "ISODD" | "LEFT"
+        | "RIGHT" | "MID" | "LEN" | "UPPER" | "LOWER" | "PROPER" | "TRIM" | "SUBSTITUTE"
+        | "REPT" | "FIND" | "SEARCH" | "EXACT" | "VALUE" | "TEXT" | "TEXTBEFORE" | "TEXTAFTER"
+        | "DATE" | "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "WEEKDAY" | "DAYS" | "EDATE"
+        | "EOMONTH" | "QUARTER" | "ISOWEEKNUM" | "WEEKNUM" | "DATEDIF" | "DATEVALUE"
+        | "YEARFRAC" | "WORKDAY" | "NETWORKDAYS" | "FX" | "MONEY" | "CURRENCY" => true,
         "VLOOKUP" | "HLOOKUP" | "XLOOKUP" | "MATCH" => i == 0,
         "COUNTIF" | "SUMIF" | "AVERAGEIF" => i == 1,
         "COUNTIFS" => i % 2 == 1,
@@ -670,7 +670,10 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Arg> {
             let grid = Grid::new(cols, rows, |c, r| {
                 for (e, g) in own.iter_mut().zip(&blocks) {
                     if let Some(g) = g {
-                        let (c, r) = (if g.cols == 1 { 0 } else { c }, if g.rows == 1 { 0 } else { r });
+                        let (c, r) = (
+                            if g.cols == 1 { 0 } else { c },
+                            if g.rows == 1 { 0 } else { r },
+                        );
                         *e = Expr::Done(g.at(c, r).cloned().unwrap_or(Value::Err(ErrorKind::NA)));
                     }
                 }
@@ -716,14 +719,12 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
         "MIN" | "MAX" => {
             let (ns, cur) = a.amounts(0)?;
             let pick = if name == "MIN" { f64::min } else { f64::max };
-            Ok(Value::amount(ns.into_iter().reduce(pick).unwrap_or(0.0), cur))
+            Ok(Value::amount(
+                ns.into_iter().reduce(pick).unwrap_or(0.0),
+                cur,
+            ))
         }
-        "COUNT" => count(
-            a.values(0)
-                .iter()
-                .filter(|v| v.number().is_some())
-                .count(),
-        ),
+        "COUNT" => count(a.values(0).iter().filter(|v| v.number().is_some()).count()),
         "COUNTA" => count(a.values(0).len()),
         "COUNTBLANK" => {
             let r = a.area(0)?;
@@ -798,13 +799,7 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
             }
             num(xy / (xx * yy).sqrt())
         }
-        "COUNTUNIQUE" => count(
-            a.values(0)
-                .iter()
-                .map(key)
-                .collect::<BTreeSet<_>>()
-                .len(),
-        ),
+        "COUNTUNIQUE" => count(a.values(0).iter().map(key).collect::<BTreeSet<_>>().len()),
         "SUBTOTAL" => {
             let which = a.int(0)?;
             let mut ns = Vec::new();
@@ -962,7 +957,11 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
         "MROUND" => {
             let step = a.num(1)?.abs();
             keep(a.val(0)?, &|n| {
-                if step == 0.0 { 0.0 } else { round_half_up(steps(n, step), 0) * step }
+                if step == 0.0 {
+                    0.0
+                } else {
+                    round_half_up(steps(n, step), 0) * step
+                }
             })
         }
         "CEILING" | "FLOOR" => {
@@ -972,7 +971,11 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
                     return 0.0;
                 }
                 let q = steps(n, step);
-                let q = if name == "CEILING" { q.ceil() } else { q.floor() };
+                let q = if name == "CEILING" {
+                    q.ceil()
+                } else {
+                    q.floor()
+                };
                 q * step
             })
         }
@@ -1459,7 +1462,11 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
                     pv * g + payment * (g - 1.0) / rate
                 };
                 let interest = -owed * rate;
-                if name == "IPMT" { interest } else { payment - interest }
+                if name == "IPMT" {
+                    interest
+                } else {
+                    payment - interest
+                }
             };
             Ok(Value::amount(out, present.currency()))
         }
@@ -1571,7 +1578,23 @@ fn block(env: &Env<'_>, name: &str, args: &[Expr]) -> Option<Res<Arg>> {
             Ok(Arg::Array(Rc::new(g)))
         }
     };
-    Some((|| match name {
+    matches!(
+        name,
+        "FILTER"
+            | "UNIQUE"
+            | "SORT"
+            | "SORTBY"
+            | "TAKE"
+            | "DROP"
+            | "TRANSPOSE"
+            | "SEQUENCE"
+            | "HSTACK"
+            | "VSTACK"
+            | "TEXTSPLIT"
+            | "GROUPBY"
+            | "LET"
+    )
+    .then(|| match name {
         "FILTER" => {
             let g = a.grid(0)?;
             let mut keep = vec![true; g.rows as usize];
@@ -1607,7 +1630,10 @@ fn block(env: &Env<'_>, name: &str, args: &[Expr]) -> Option<Res<Arg>> {
         "SORT" => {
             let g = a.grid(0)?;
             let col = if a.has(1) { a.int(1)? } else { 1 };
-            let col = u32::try_from(col - 1).ok().filter(|c| *c < g.cols).ok_or(BAD)?;
+            let col = u32::try_from(col - 1)
+                .ok()
+                .filter(|c| *c < g.cols)
+                .ok_or(BAD)?;
             let down = a.num_or(2, 1.0)? < 0.0;
             array(g.pick(order(g.rows, down, |r| g.get(col, r))))
         }
@@ -1643,7 +1669,10 @@ fn block(env: &Env<'_>, name: &str, args: &[Expr]) -> Option<Res<Arg>> {
         "SEQUENCE" => {
             let size = |i| -> Res<u32> {
                 let n = if a.has(i) { a.int(i)? } else { 1 };
-                u32::try_from(n).ok().filter(|n| *n > 0).ok_or(ErrorKind::Num)
+                u32::try_from(n)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or(ErrorKind::Num)
             };
             let (rows, cols) = (size(0)?, size(1)?);
             let (start, step) = (a.num_or(2, 1.0)?, a.num_or(3, 1.0)?);
@@ -1662,9 +1691,9 @@ fn block(env: &Env<'_>, name: &str, args: &[Expr]) -> Option<Res<Arg>> {
             let mut cells = Vec::new();
             for g in &grids {
                 for r in 0..g.rows {
-                    cells.extend((0..cols).map(|c| {
-                        g.at(c, r).cloned().unwrap_or(Value::Err(ErrorKind::NA))
-                    }));
+                    cells.extend(
+                        (0..cols).map(|c| g.at(c, r).cloned().unwrap_or(Value::Err(ErrorKind::NA))),
+                    );
                 }
             }
             let out = Grid {
@@ -1732,13 +1761,6 @@ fn block(env: &Env<'_>, name: &str, args: &[Expr]) -> Option<Res<Arg>> {
             out
         }
         _ => Err(ErrorKind::Name),
-    })())
-    .filter(|_| {
-        matches!(
-            name,
-            "FILTER" | "UNIQUE" | "SORT" | "SORTBY" | "TAKE" | "DROP" | "TRANSPOSE" | "SEQUENCE"
-                | "HSTACK" | "VSTACK" | "TEXTSPLIT" | "GROUPBY" | "LET"
-        )
     })
 }
 
@@ -1801,9 +1823,9 @@ fn order(rows: u32, down: bool, get: impl Fn(u32) -> Value) -> Vec<u32> {
     let mut all: Vec<(u32, Value)> = (0..rows).map(|r| (r, get(r))).collect();
     all.sort_by(|(_, a), (_, b)| {
         let empty = |v: &Value| *v == Value::Empty;
-        empty(a).cmp(&empty(b)).then_with(|| {
-            if down { b.compare(a) } else { a.compare(b) }
-        })
+        empty(a)
+            .cmp(&empty(b))
+            .then_with(|| if down { b.compare(a) } else { a.compare(b) })
     });
     all.into_iter().map(|(r, _)| r).collect()
 }
@@ -1902,7 +1924,11 @@ fn one_pattern(n: f64, pat: &str, auto: impl Fn(f64) -> String) -> String {
         return date::pattern(n, pat).unwrap_or_else(|| auto(n));
     }
     let Some(start) = pat.find(['0', '#']) else {
-        return if pat.is_empty() { String::new() } else { auto(n) };
+        return if pat.is_empty() {
+            String::new()
+        } else {
+            auto(n)
+        };
     };
     let end = pat.rfind(['0', '#']).map_or(start, |i| i + 1);
     let (prefix, digits, suffix) = (&pat[..start], &pat[start..end], &pat[end..]);

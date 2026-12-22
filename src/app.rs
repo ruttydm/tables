@@ -143,9 +143,9 @@ impl App {
         {
             app.trouble = trouble;
             app.list_files();
-            let named = std::env::args_os().skip(1).filter(|a| {
-                !a.to_string_lossy().starts_with("--")
-            });
+            // Without the toolkit's own options.
+            let named = rune::extra_args();
+            let named = named.iter().filter(|a| !a.starts_with("--"));
             let mut tx = Tx::default();
             for file in named {
                 if let Err(e) = app.open_file(file.as_ref(), &mut tx) {
@@ -361,7 +361,10 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(f) = &self.docs[i].file {
                     // One another program has changed waits until both versions are kept.
-                    let waits = f.table.as_ref().is_some_and(crate::files::Table::is_changed);
+                    let waits = f
+                        .table
+                        .as_ref()
+                        .is_some_and(crate::files::Table::is_changed);
                     if !waits {
                         self.save_file(i);
                     } else {

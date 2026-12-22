@@ -91,11 +91,19 @@ impl Csv {
 
     /// The most cells any row has.
     pub fn cols(&self) -> usize {
-        self.records.iter().map(|r| r.fields.len()).max().unwrap_or(0)
+        self.records
+            .iter()
+            .map(|r| r.fields.len())
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn row(&self, i: usize) -> Vec<String> {
-        self.records[i].fields.iter().map(|f| self.cell(f)).collect()
+        self.records[i]
+            .fields
+            .iter()
+            .map(|f| self.cell(f))
+            .collect()
     }
 
     fn cell(&self, at: &Range<usize>) -> String {
@@ -219,7 +227,11 @@ impl Csv {
     /// The line ending most rows have.
     fn eol(&self) -> &str {
         let crlf = self.records.iter().filter(|r| r.end.len() == 2).count();
-        if crlf * 2 > self.records.len() { "\r\n" } else { "\n" }
+        if crlf * 2 > self.records.len() {
+            "\r\n"
+        } else {
+            "\n"
+        }
     }
 }
 
@@ -336,7 +348,11 @@ fn separator(text: &str) -> char {
         let rows = split(text, sep, 30);
         let width = rows.first().map_or(0, |r| r.fields.len());
         let even = rows.iter().filter(|r| r.fields.len() == width).count();
-        if width < 2 { 0 } else { even * 1000 / rows.len() * 100 + width.min(99) }
+        if width < 2 {
+            0
+        } else {
+            even * 1000 / rows.len() * 100 + width.min(99)
+        }
     };
     let mut best = (',', 0);
     for sep in SEPARATORS {

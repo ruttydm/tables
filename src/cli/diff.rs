@@ -77,7 +77,9 @@ pub fn at_revision(file: &Path, revision: &str) -> Result<Vec<u8>, String> {
     }
     let why = String::from_utf8_lossy(&out.stderr);
     if why.contains("exists on disk, but not in") || why.contains("does not exist in") {
-        return Err(format!("{name} isn’t in {revision}: the whole file is new."));
+        return Err(format!(
+            "{name} isn’t in {revision}: the whole file is new."
+        ));
     }
     Err(format!(
         "Can’t read {name} at {revision}: {}",
@@ -150,7 +152,11 @@ pub fn compare(old: &[u8], new: &[u8]) -> Result<Changed, String> {
     let mut pair: Vec<Option<usize>> = vec![None; news.len()];
     let mut taken = vec![false; olds.len()];
     if let Some((c, _)) = key(&old, &new, &from) {
-        let by: HashMap<&str, usize> = olds.iter().enumerate().map(|(i, r)| (r[c].as_str(), i)).collect();
+        let by: HashMap<&str, usize> = olds
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r[c].as_str(), i))
+            .collect();
         for (i, r) in news.iter().enumerate() {
             if let Some(j) = by.get(r[c].as_str()) {
                 (pair[i], taken[*j]) = (Some(*j), true);
@@ -169,7 +175,10 @@ pub fn compare(old: &[u8], new: &[u8]) -> Result<Changed, String> {
     }
     // Rows left between two that match are the same ones edited, if they are alike.
     let alike = |a: &[String], b: &[String]| {
-        let filled = a.iter().zip(b).filter(|(a, b)| !a.is_empty() || !b.is_empty());
+        let filled = a
+            .iter()
+            .zip(b)
+            .filter(|(a, b)| !a.is_empty() || !b.is_empty());
         let (mut n, mut same) = (0, 0);
         for (a, b) in filled {
             n += 1;
@@ -192,7 +201,11 @@ pub fn compare(old: &[u8], new: &[u8]) -> Result<Changed, String> {
     }
 
     let mut cells = Vec::new();
-    for (i, j) in pair.iter().enumerate().filter_map(|(i, j)| Some((i, (*j)?))) {
+    for (i, j) in pair
+        .iter()
+        .enumerate()
+        .filter_map(|(i, j)| Some((i, (*j)?)))
+    {
         for (c, f) in from.iter().enumerate() {
             let (was, is) = (&olds[j][c], &news[i][c]);
             if f.is_some() && was != is {
@@ -254,7 +267,12 @@ pub fn run(a: &Args) -> Done {
     let d = compare(&old, &new)?;
     if a.has("json") {
         let row = |r: &[String], heads: &[String]| -> Json {
-            heads.iter().cloned().zip(r.iter().map(|c| json!(c))).collect::<serde_json::Map<_, _>>().into()
+            heads
+                .iter()
+                .cloned()
+                .zip(r.iter().map(|c| json!(c)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
         };
         print_json(&json!({
             "changed": d.cells.iter().map(|(r, c, was, is)| json!({
@@ -289,7 +307,13 @@ pub fn run(a: &Args) -> Done {
     for (r, cells) in &by {
         text::out(&format!("  row {} ({})\n", r + 2, label(&d.rows[*r])));
         for (_, c, was, is) in cells {
-            let blank = |s: &str| if s.is_empty() { "empty".to_string() } else { s.to_string() };
+            let blank = |s: &str| {
+                if s.is_empty() {
+                    "empty".to_string()
+                } else {
+                    s.to_string()
+                }
+            };
             text::out(&format!(
                 "      {}: {} → {}\n",
                 d.heads.get(*c).map_or("", String::as_str),

@@ -87,7 +87,11 @@ impl Books for Library {
             .and_then(|f| f.canonicalize().ok());
         let sheet = match &file {
             Some(_) => None,
-            None => self.titled.borrow().get(&name.trim().to_lowercase()).cloned(),
+            None => self
+                .titled
+                .borrow()
+                .get(&name.trim().to_lowercase())
+                .cloned(),
         };
         let key = match &file {
             Some(f) => f.to_string_lossy().into_owned(),

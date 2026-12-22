@@ -213,7 +213,10 @@ impl Sheet {
     }
 
     pub fn set_hidden(&mut self, col: u32, hidden: bool) {
-        Rc::make_mut(&mut self.columns).entry(col).or_default().hidden = hidden;
+        Rc::make_mut(&mut self.columns)
+            .entry(col)
+            .or_default()
+            .hidden = hidden;
     }
 
     pub fn set_filter(&mut self, col: u32, filter: Option<Filter>) {
@@ -282,7 +285,10 @@ impl Sheet {
             let p = Pos::new(col, row);
             let whole = row > first
                 && self.cells.get(&p).is_none_or(|c| c.input.is_empty())
-                && self.cells.get(&Pos::new(col, row - 1)).is_some_and(Cell::is_formula)
+                && self
+                    .cells
+                    .get(&Pos::new(col, row - 1))
+                    .is_some_and(Cell::is_formula)
                 && (row - 1 == first || self.carries_on(Pos::new(col, row - 1)));
             if whole {
                 let mut cell = self.cells[&Pos::new(col, row - 1)].clone();
@@ -338,8 +344,18 @@ impl Sheet {
     /// it is about the transaction. `None` when that would be a guess.
     pub fn date_column(&self) -> Option<u32> {
         const BEST: [&str; 12] = [
-            "date", "booking_date", "booked_at", "transaction_date", "trade_date", "payment_date",
-            "paid_at", "invoice_date", "posted_at", "as_of", "value_date", "created_at",
+            "date",
+            "booking_date",
+            "booked_at",
+            "transaction_date",
+            "trade_date",
+            "payment_date",
+            "paid_at",
+            "invoice_date",
+            "posted_at",
+            "as_of",
+            "value_date",
+            "created_at",
         ];
         let all = self.date_columns();
         if let [only] = all[..] {
@@ -357,7 +373,8 @@ impl Sheet {
 
     /// The currency a row names in a column.
     pub fn currency_at(&self, col: u32, row: u32) -> Option<Cur> {
-        Cur::named(self.input(Pos::new(col, row))).or_else(|| Cur::new(self.input(Pos::new(col, row))))
+        Cur::named(self.input(Pos::new(col, row)))
+            .or_else(|| Cur::new(self.input(Pos::new(col, row))))
     }
 
     /// What a cell without a formula holds.
@@ -428,6 +445,41 @@ impl Sheet {
         }
     }
 
+    /// `3200` as `3200.00`, in a column that writes every amount with two decimals.
+    fn with_places(&self, p: Pos, text: String) -> String {
+        let point = match self.columns.get(&p.col).map(|c| c.digits) {
+            Some(super::schema::Digits::Points) => ',',
+            _ => '.',
+        };
+        let places = |s: &str| -> Option<usize> {
+            let digits = s.strip_prefix('-').unwrap_or(s);
+            let (whole, frac) = digits.split_once(point).unwrap_or((digits, ""));
+            let all = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            (!whole.is_empty() && all(whole) && all(frac)).then_some(frac.len())
+        };
+        let Some(own) = places(&text) else {
+            return text;
+        };
+        let end = self.data().1;
+        let mut others = self
+            .cells
+            .range(Pos::new(p.col, u32::from(self.header))..Pos::new(p.col, end))
+            .filter(|(q, c)| **q != p && !c.input.is_empty() && !c.is_formula())
+            .map(|(_, c)| places(c.input.trim()));
+        let Some(Some(n)) = others.next() else {
+            return text;
+        };
+        if n <= own || !others.all(|o| o == Some(n)) {
+            return text;
+        }
+        let sep = if own == 0 {
+            point.to_string()
+        } else {
+            String::new()
+        };
+        format!("{text}{sep}{}", "0".repeat(n - own))
+    }
+
     /// Enters text into a data file, written the way its column is. An amount in another
     /// currency changes what the row's currency column says.
     fn enter_in_file(&mut self, p: Pos, input: &str) {
@@ -440,9 +492,10 @@ impl Sheet {
         let column = self.columns.get(&p.col).copied().unwrap_or_default();
         let mut text = input.to_string();
         if p.row > 0 && column.format != Format::Text {
-            if let (Some((neg, cur, digits)), Value::Money(..)) =
-                (value::split_amount(input.trim()), value::parse_literal(input).0)
-            {
+            if let (Some((neg, cur, digits)), Value::Money(..)) = (
+                value::split_amount(input.trim()),
+                value::parse_literal(input).0,
+            ) {
                 let digits = format!("{}{digits}", if neg { "-" } else { "" });
                 match column.money {
                     Money::Is(c) if c == cur => text = column.write(&digits),
@@ -460,6 +513,7 @@ impl Sheet {
             } else {
                 text = column.write(input);
             }
+            text = self.with_places(p, text);
         }
         if text.starts_with('=') {
             // Said to be text with a `'` in front.
@@ -865,12 +919,7 @@ impl Series {
             .iter()
             .map(|c| value::parse_literal(&c.input))
             .collect();
-        let nums: Vec<f64> = literals
-            .iter()
-            .filter_map(|(v, _)| {
-                v.number()
-            })
-            .collect();
+        let nums: Vec<f64> = literals.iter().filter_map(|(v, _)| v.number()).collect();
         if nums.len() == cells.len() {
             let start = nums[0];
             let cur = literals[0].0.currency();
@@ -1220,14 +1269,13 @@ impl Calc {
             (p.row + g.rows - 1).min(MAX_ROWS - 1),
         );
         let rect = Rect::new(p, max);
-        let free = fits
-            && !(rect.min.col..=rect.max.col).any(|c| {
+        let free =
+            fits && !(rect.min.col..=rect.max.col).any(|c| {
                 sheet
                     .cells
                     .range(Pos::new(c, rect.min.row)..=Pos::new(c, rect.max.row))
                     .any(|(q, cell)| *q != p && !cell.input.is_empty())
-            })
-            && !self.spills.values().any(|r| overlap(*r, rect));
+            }) && !self.spills.values().any(|r| overlap(*r, rect));
         if !free {
             self.finish(p, Value::Err(ErrorKind::Spill), Format::Auto, sheet);
             return;
@@ -1343,7 +1391,11 @@ impl Calc {
             return Ok((n, Rate { rate: 1.0, day }));
         }
         let day = day.ok_or(None)?;
-        let rate = self.world.rates.find(cur, to, day).ok_or(Some((cur, day)))?;
+        let rate = self
+            .world
+            .rates
+            .find(cur, to, day)
+            .ok_or(Some((cur, day)))?;
         Ok((n * rate.rate, rate))
     }
 
@@ -1374,7 +1426,10 @@ pub enum On {
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {
-    a.min.col <= b.max.col && b.min.col <= a.max.col && a.min.row <= b.max.row && b.min.row <= a.max.row
+    a.min.col <= b.max.col
+        && b.min.col <= a.max.col
+        && a.min.row <= b.max.row
+        && b.min.row <= a.max.row
 }
 
 /// The data rows that fail a filter. While `formulas` still have to run, tests on their columns

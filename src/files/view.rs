@@ -213,7 +213,9 @@ impl View {
                 // Wherever its heading is now.
                 (Some(col), ..) => col,
                 (None, None, Some(at)) => at,
-                (None, Some(_), at) if c.formula.is_some() => at.filter(|a| *a >= next).unwrap_or(next),
+                (None, Some(_), at) if c.formula.is_some() => {
+                    at.filter(|a| *a >= next).unwrap_or(next)
+                }
                 _ => continue,
             };
             if col >= MAX_COLS {
@@ -404,17 +406,13 @@ impl View {
 
 /// A formula with every reference to all of a column's data written as the column's name, so it
 /// keeps covering rows that other programs add.
-fn by_name(
-    input: &str,
-    first: u32,
-    end: u32,
-    heading: &impl Fn(u32) -> Option<String>,
-) -> String {
+fn by_name(input: &str, first: u32, end: u32, heading: &impl Fn(u32) -> Option<String>) -> String {
     let mut out = String::new();
     let mut last = 0;
     for (r, span) in references(input) {
         let r = r.rect();
-        let whole = r.min.col == r.max.col && end > first && (r.min.row, r.max.row) == (first, end - 1);
+        let whole =
+            r.min.col == r.max.col && end > first && (r.min.row, r.max.row) == (first, end - 1);
         if let Some(name) = whole.then(|| heading(r.min.col)).flatten()
             && !name.contains(['[', ']', '@'])
             && end - first > 1
@@ -467,7 +465,9 @@ fn styles(sheet: &Sheet, end: (u32, u32)) -> Vec<StyleView> {
     let mut blocks: Vec<(Rect, Style)> = Vec::new();
     for (r, s) in runs {
         let beside = blocks.iter_mut().find(|(b, t)| {
-            *t == s && b.max.col + 1 == r.min.col && (b.min.row, b.max.row) == (r.min.row, r.max.row)
+            *t == s
+                && b.max.col + 1 == r.min.col
+                && (b.min.row, b.max.row) == (r.min.row, r.max.row)
         });
         match beside {
             Some((b, _)) => b.max.col = r.max.col,

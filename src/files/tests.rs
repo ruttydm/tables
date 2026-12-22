@@ -185,7 +185,10 @@ fn a_european_file_keeps_its_commas() {
 fn formulas_read_other_files_and_catch_circles() {
     let dir = Dir::new("books");
     dir.put(".tables.toml", "currency = \"EUR\"\nrates = \"fx.csv\"\n");
-    dir.put("fx.csv", "date,currency,units_per_eur\n2026-12-01,USD,1.25\n");
+    dir.put(
+        "fx.csv",
+        "date,currency,units_per_eur\n2026-12-01,USD,1.25\n",
+    );
     dir.put("other.csv", "name,price_usd\nAlpha,5\nBeta,7\n");
     dir.put("a.csv", "x\n1\n");
     dir.put("a.view.toml", "[cells]\nC1 = \"='b.csv'!C1\"\n");
@@ -208,7 +211,10 @@ fn formulas_read_other_files_and_catch_circles() {
     }
     let calc = run(&t, &s);
     let shown: Vec<String> = (0..6).map(|r| calc.display(&s, at(8, r))).collect();
-    assert_eq!(shown, ["$12.00", "$5.00", "$7.00", "0.8", "#REF!", "#CIRC!"]);
+    assert_eq!(
+        shown,
+        ["$12.00", "$5.00", "$7.00", "0.8", "#REF!", "#CIRC!"]
+    );
 }
 
 #[test]

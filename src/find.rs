@@ -94,7 +94,11 @@ impl App {
         let at = self.sel().active;
         let key = |p: &Pos| (p.row, p.col);
         let to = if back {
-            f.hits.iter().rev().find(|p| key(p) < key(&at)).or(f.hits.last())
+            f.hits
+                .iter()
+                .rev()
+                .find(|p| key(p) < key(&at))
+                .or(f.hits.last())
         } else {
             f.hits.iter().find(|p| key(p) > key(&at)).or(f.hits.first())
         };

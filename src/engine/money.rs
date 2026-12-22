@@ -163,20 +163,104 @@ pub fn in_heading(heading: &str) -> Option<Cur> {
 
 /// Words that make a number something other than an amount of money.
 const NOT_MONEY: &[&str] = &[
-    "rate", "rates", "fx", "per", "pct", "percent", "percentage", "ratio", "share", "weight",
-    "count", "units", "unit", "quantity", "qty", "shares", "number", "nr", "no", "id", "year",
-    "month", "day", "date", "rows", "multiple", "factor", "index", "rank", "score", "url", "source",
-    "currency", "status", "note", "notes", "type", "method",
+    "rate",
+    "rates",
+    "fx",
+    "per",
+    "pct",
+    "percent",
+    "percentage",
+    "ratio",
+    "share",
+    "weight",
+    "count",
+    "units",
+    "unit",
+    "quantity",
+    "qty",
+    "shares",
+    "number",
+    "nr",
+    "no",
+    "id",
+    "year",
+    "month",
+    "day",
+    "date",
+    "rows",
+    "multiple",
+    "factor",
+    "index",
+    "rank",
+    "score",
+    "url",
+    "source",
+    "currency",
+    "status",
+    "note",
+    "notes",
+    "type",
+    "method",
 ];
 
 /// Words for amounts of money, which take their currency from a currency column.
 const MONEY: &[&str] = &[
-    "amount", "amounts", "price", "value", "balance", "fee", "fees", "total", "subtotal", "cost",
-    "costs", "net", "gross", "revenue", "proceeds", "paid", "payment", "payout", "tax", "vat",
-    "spend", "spent", "income", "expense", "expenses", "profit", "loss", "gain", "debit", "credit",
-    "salary", "budget", "commission", "charge", "charges", "refund", "refunds", "refunded",
-    "invoiced", "outstanding", "due", "worth", "earnings", "sales", "deposit", "withdrawal",
-    "bedrag", "prijs", "saldo", "montant", "prix", "solde", "betrag", "preis", "importe", "precio",
+    "amount",
+    "amounts",
+    "price",
+    "value",
+    "balance",
+    "fee",
+    "fees",
+    "total",
+    "subtotal",
+    "cost",
+    "costs",
+    "net",
+    "gross",
+    "revenue",
+    "proceeds",
+    "paid",
+    "payment",
+    "payout",
+    "tax",
+    "vat",
+    "spend",
+    "spent",
+    "income",
+    "expense",
+    "expenses",
+    "profit",
+    "loss",
+    "gain",
+    "debit",
+    "credit",
+    "salary",
+    "budget",
+    "commission",
+    "charge",
+    "charges",
+    "refund",
+    "refunds",
+    "refunded",
+    "invoiced",
+    "outstanding",
+    "due",
+    "worth",
+    "earnings",
+    "sales",
+    "deposit",
+    "withdrawal",
+    "bedrag",
+    "prijs",
+    "saldo",
+    "montant",
+    "prix",
+    "solde",
+    "betrag",
+    "preis",
+    "importe",
+    "precio",
 ];
 
 pub fn is_amount(heading: &str) -> bool {
@@ -187,9 +271,12 @@ pub fn is_amount(heading: &str) -> bool {
 
 /// Whether a column says which currency its row is in.
 pub fn is_currency_heading(heading: &str) -> bool {
-    words(heading)
-        .iter()
-        .any(|w| matches!(w.as_str(), "currency" | "ccy" | "valuta" | "devise" | "währung"))
+    words(heading).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "currency" | "ccy" | "valuta" | "devise" | "währung"
+        )
+    })
 }
 
 /// A heading's words in lower case, except codes written in capitals: `marketValueEUR`,
@@ -199,10 +286,9 @@ pub fn words(heading: &str) -> Vec<String> {
     let mut word = String::new();
     let mut last_lower = false;
     for c in heading.chars() {
-        if !c.is_alphanumeric() || (c.is_uppercase() && last_lower) {
-            if !word.is_empty() {
-                out.push(std::mem::take(&mut word));
-            }
+        let starts = !c.is_alphanumeric() || (c.is_uppercase() && last_lower);
+        if starts && !word.is_empty() {
+            out.push(std::mem::take(&mut word));
         }
         if c.is_alphanumeric() {
             word.push(c);
@@ -250,7 +336,11 @@ mod tests {
             ("quantity", None),
             ("amount", None),
         ] {
-            assert_eq!(in_heading(heading).as_ref().map(Cur::code), want, "{heading}");
+            assert_eq!(
+                in_heading(heading).as_ref().map(Cur::code),
+                want,
+                "{heading}"
+            );
         }
     }
 
@@ -259,7 +349,13 @@ mod tests {
         for h in ["amount", "running_balance", "total_fees", "Net", "price"] {
             assert!(is_amount(h), "{h}");
         }
-        for h in ["exchange_rate", "price_source", "quantity", "value_date", "currency"] {
+        for h in [
+            "exchange_rate",
+            "price_source",
+            "quantity",
+            "value_date",
+            "currency",
+        ] {
             assert!(!is_amount(h), "{h}");
         }
     }

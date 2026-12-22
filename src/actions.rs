@@ -7,7 +7,8 @@ use crate::edit::Place;
 use crate::engine::filter::{Filter, Op};
 use crate::engine::schema::{Column, Money};
 use crate::engine::{
-    Cell, Cur, Format, HAlign, Pos, Rect, Splice, Style, Tint, Value, col_name, delimited, locale, value,
+    Cell, Cur, Format, HAlign, Pos, Rect, Splice, Style, Tint, Value, col_name, delimited, locale,
+    value,
 };
 use crate::grid;
 use crate::store::Selection;
@@ -336,12 +337,7 @@ impl App {
     }
 
     /// Changes how the selection shows: whole columns of a file, or its cells.
-    fn show_as(
-        &mut self,
-        tx: &mut Tx,
-        columns: impl Fn(&mut Column),
-        cells: impl Fn(&mut Style),
-    ) {
+    fn show_as(&mut self, tx: &mut Tx, columns: impl Fn(&mut Column), cells: impl Fn(&mut Style)) {
         let r = self.sel().rect();
         self.change(tx, |s| {
             if !s.set_columns(r, columns) {
@@ -368,11 +364,20 @@ impl App {
         self.sheet().style(self.sel().active)
     }
 
+    /// The cell the toolbar speaks of: the active one, or under a heading when a column is selected.
+    pub fn shown_cell(&self) -> Pos {
+        let (p, r) = (self.sel().active, self.sel().rect());
+        if p.row == 0 && self.sheet().header && r.rows() == self.sheet().rows() {
+            return grid::step(self, p, (0, 1));
+        }
+        p
+    }
+
     /// The active cell's format, including one a formula took from its inputs.
     pub fn shown_format(&self) -> Format {
         self.calc
             .values()
-            .get(&self.sel().active)
+            .get(&self.shown_cell())
             .map_or(self.style().format, |c| c.format)
     }
 
@@ -875,16 +880,19 @@ pub fn filter_menu(app: &App, col: u32) -> PopupMenu {
             let (kept, shown) = both(row);
             let shown = title(&shown);
             m = m
-                .item(PopupItem::new(format!("filter:{col}:{kept}"), format!("Only “{shown}”")))
+                .item(PopupItem::new(
+                    format!("filter:{col}:{kept}"),
+                    format!("Only “{shown}”"),
+                ))
                 .item(PopupItem::new(
                     format!("filter-not:{col}:{kept}"),
                     format!("All but “{shown}”"),
                 ));
         }
     }
-    m = m.separator().item(
-        PopupItem::new(format!("unfilter:{col}"), "Show All").enabled(filter.is_some()),
-    );
+    m = m
+        .separator()
+        .item(PopupItem::new(format!("unfilter:{col}"), "Show All").enabled(filter.is_some()));
     if sheet.filters.len() > 1 {
         m = m.item(PopupItem::new("filter-off", "Clear Every Filter"));
     }
@@ -914,25 +922,28 @@ fn style_menu(app: &App) -> PopupMenu {
     let pick = |key: &'static str, options: &[(&str, &str)], on: &str| {
         let items = options
             .iter()
-            .map(|(id, title)| {
-                PopupItem::new(format!("set-{key}:{id}"), *title).checked(*id == on)
-            })
+            .map(|(id, title)| PopupItem::new(format!("set-{key}:{id}"), *title).checked(*id == on))
             .collect::<Vec<_>>();
         PopupMenu::new()
             .items(items)
             .separator()
-            .item(PopupItem::new(format!("set-{key}:system"), "As the System Does"))
+            .item(PopupItem::new(
+                format!("set-{key}:system"),
+                "As the System Does",
+            ))
     };
     let numbers = ["1,234.56", "1.234,56", "1 234,56", "1’234.56"].map(|s| (s, s));
     let dates = locale::DATE_SAMPLES.map(|(s, _)| (s, s));
     let clocks = [("12", "2:30 PM"), ("24", "14:30")];
-    let currencies: Vec<String> = ["EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "PLN"]
-        .map(String::from)
-        .into_iter()
-        .chain([app.currency().to_string()])
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let currencies: Vec<String> = [
+        "EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "PLN",
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain([app.currency().to_string()])
+    .collect::<std::collections::BTreeSet<_>>()
+    .into_iter()
+    .collect();
     let currencies: Vec<(&str, &str)> = currencies.iter().map(|c| (&**c, &**c)).collect();
     PopupMenu::new()
         .submenu("Numbers", pick("numbers", &numbers, &now.number_sample()))

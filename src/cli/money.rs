@@ -70,7 +70,11 @@ fn list(a: &Args, s: &Settings) -> Done {
                     format!(
                         "{}{}",
                         date::iso(*last as f64),
-                        if old > 7 { format!(" ({} ago)", count(old as usize, "day")) } else { String::new() }
+                        if old > 7 {
+                            format!(" ({} ago)", count(old as usize, "day"))
+                        } else {
+                            String::new()
+                        }
                     ),
                     date::iso(*first as f64),
                     n.to_string(),
@@ -99,7 +103,9 @@ fn convert(a: &Args, s: &Settings) -> Done {
     let (from, to) = (currency(next)?, currency(words.next().ok_or(usage)?)?);
     let day = match words.next() {
         None | Some("today") => now_serial().floor(),
-        Some(d) => date::parse(d).ok_or_else(|| format!("{d:?} isn’t a day. Write it like 2026-03-31."))?,
+        Some(d) => {
+            date::parse(d).ok_or_else(|| format!("{d:?} isn’t a day. Write it like 2026-03-31."))?
+        }
     };
     let (rates, _) = project::load_rates(&s.rates);
     let rate = rates.find(from, to, day).ok_or_else(|| {
@@ -136,7 +142,15 @@ fn update() -> Done {
     let to = project::downloaded().ok_or("There is no home folder to keep rates in.")?;
     text::note(&format!("Downloading {HISTORY}"));
     let out = Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location", "--max-time", "120", HISTORY])
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "120",
+            HISTORY,
+        ])
         .output()
         .map_err(|e| format!("Can’t run curl: {e}"))?;
     if !out.status.success() {
@@ -150,7 +164,8 @@ fn update() -> Done {
     let Some(last) = rates.currencies().map(|(.., last)| last).max() else {
         return Err("The European Central Bank sent something other than rates.".into());
     };
-    crate::files::replace(&to, rates.csv().as_bytes()).map_err(|e| format!("Can’t save {}: {e}", to.display()))?;
+    crate::files::replace(&to, rates.csv().as_bytes())
+        .map_err(|e| format!("Can’t save {}: {e}", to.display()))?;
     text::note(&format!(
         "Saved rates for {n} currencies up to {} in {}.",
         date::iso(last as f64),

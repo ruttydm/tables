@@ -154,7 +154,10 @@ pub fn set(a: &Args) -> Done {
     if a.words.len() < 2 {
         return Err("What should change? For example: price=4.85 --where name=Alpha".into());
     }
-    let changes = a.words[1..].iter().map(|w| assignment(w)).collect::<Result<Vec<_>, _>>()?;
+    let changes = a.words[1..]
+        .iter()
+        .map(|w| assignment(w))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut places = Vec::new();
     if a.has("where") {
         let rows = s.filtered(a)?;
@@ -172,7 +175,9 @@ pub fn set(a: &Args) -> Done {
                 ));
             };
             if !r.is_single() && !a.has("all") {
-                return Err(format!("{r} is several cells. Add --all to put the same in every one."));
+                return Err(format!(
+                    "{r} is several cells. Add --all to put the same in every one."
+                ));
             }
             places.extend(r.iter().map(|p| (p, *value)));
         }
@@ -250,17 +255,16 @@ pub fn add(a: &Args) -> Done {
 }
 
 fn is_currency_column(sheet: &Sheet, col: u32) -> bool {
-    sheet
-        .columns
-        .values()
-        .any(|c| c.money == Money::From(col))
+    sheet.columns.values().any(|c| c.money == Money::From(col))
 }
 
 pub fn delete(a: &Args) -> Done {
     let mut s = Source::open(table_word(a)?)?;
     let mut rows = Vec::new();
     for w in &a.words[1..] {
-        let n: u32 = w.parse().map_err(|_| format!("{w:?} isn’t a row number."))?;
+        let n: u32 = w
+            .parse()
+            .map_err(|_| format!("{w:?} isn’t a row number."))?;
         if !s.data_rows().contains(&n.wrapping_sub(1)) {
             return Err(format!("There is no data in row {n}."));
         }
@@ -304,7 +308,10 @@ pub fn delete(a: &Args) -> Done {
 
 pub fn sort(a: &Args) -> Done {
     let mut s = Source::open(table_word(a)?)?;
-    let name = a.words.get(1).ok_or("Which column? For example: tables sort prices.csv price")?;
+    let name = a
+        .words
+        .get(1)
+        .ok_or("Which column? For example: tables sort prices.csv price")?;
     let col = s.column(name)?;
     let region = s
         .sheet
@@ -353,7 +360,11 @@ pub fn column(a: &Args) -> Done {
         lines.push(format!("Took out {name}."));
     }
     if let Some(f) = a.get("formula") {
-        let f = tidy(&if f.starts_with('=') { f.into() } else { format!("={f}") });
+        let f = tidy(&if f.starts_with('=') {
+            f.into()
+        } else {
+            format!("={f}")
+        });
         for r in rows.clone() {
             let p = Pos::new(col, r);
             let style = s.sheet.style(p);
@@ -399,7 +410,10 @@ pub fn column(a: &Args) -> Done {
     }
     if a.has("hide") || a.has("unhide") {
         c.hidden = a.has("hide");
-        lines.push(format!("{name} is {}", if c.hidden { "hidden" } else { "shown" }));
+        lines.push(format!(
+            "{name} is {}",
+            if c.hidden { "hidden" } else { "shown" }
+        ));
     }
     if !a.has("remove") && c != s.sheet.columns.get(&col).copied().unwrap_or_default() {
         std::rc::Rc::make_mut(&mut s.sheet.columns).insert(col, c);

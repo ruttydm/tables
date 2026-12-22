@@ -120,8 +120,30 @@ impl Locale {
         // English keeps its number style wherever it's spoken, bar a few places.
         let point = matches!(
             c,
-            "GB" | "IE" | "AU" | "NZ" | "CA" | "IN" | "SG" | "HK" | "MY" | "PH" | "TH" | "CN" | "TW"
-                | "JP" | "KR" | "IL" | "AE" | "MX" | "NG" | "EG" | "MT" | "CY" | "SA" | "PK" | "KE"
+            "GB" | "IE"
+                | "AU"
+                | "NZ"
+                | "CA"
+                | "IN"
+                | "SG"
+                | "HK"
+                | "MY"
+                | "PH"
+                | "TH"
+                | "CN"
+                | "TW"
+                | "JP"
+                | "KR"
+                | "IL"
+                | "AE"
+                | "MX"
+                | "NG"
+                | "EG"
+                | "MT"
+                | "CY"
+                | "SA"
+                | "PK"
+                | "KE"
         ) && !(c == "CA" && lang == "fr");
         let (decimal, group) = if matches!(c, "CH" | "LI") {
             ('.', '’')
@@ -129,8 +151,23 @@ impl Locale {
             ('.', ',')
         } else if matches!(
             c,
-            "FR" | "CA" | "PL" | "CZ" | "SK" | "HU" | "SE" | "NO" | "FI" | "UA" | "RU" | "BG" | "ZA"
-                | "EE" | "LV" | "LT" | "PT" | "LU"
+            "FR" | "CA"
+                | "PL"
+                | "CZ"
+                | "SK"
+                | "HU"
+                | "SE"
+                | "NO"
+                | "FI"
+                | "UA"
+                | "RU"
+                | "BG"
+                | "ZA"
+                | "EE"
+                | "LV"
+                | "LT"
+                | "PT"
+                | "LU"
         ) || lang == "fr"
         {
             (',', '\u{202f}')
@@ -145,11 +182,16 @@ impl Locale {
             } else {
                 Dates::DayFirst
             },
-            clock24: !matches!(c, "AU" | "NZ" | "CA" | "IN" | "PH" | "PK" | "EG" | "SA" | "MY")
-                || lang == "fr",
+            clock24: !matches!(
+                c,
+                "AU" | "NZ" | "CA" | "IN" | "PH" | "PK" | "EG" | "SA" | "MY"
+            ) || lang == "fr",
             month_first: c == "PH",
             symbol_last: decimal == ','
-                && !matches!(c, "NL" | "BE" | "BR" | "TR" | "ID" | "AT" | "DK" | "AR" | "CL" | "CO")
+                && !matches!(
+                    c,
+                    "NL" | "BE" | "BR" | "TR" | "ID" | "AT" | "DK" | "AR" | "CL" | "CO"
+                )
                 || (lang == "fr" && c == "BE"),
             currency,
         })
@@ -242,13 +284,7 @@ impl Locale {
     }
 }
 
-pub const NUMBER_SAMPLES: [&str; 5] = [
-    "1,234.56",
-    "1.234,56",
-    "1 234,56",
-    "1 234.56",
-    "1’234.56",
-];
+pub const NUMBER_SAMPLES: [&str; 5] = ["1,234.56", "1.234,56", "1 234,56", "1 234.56", "1’234.56"];
 
 pub const DATE_SAMPLES: [(&str, Dates); 6] = [
     ("Dec 21, 2026", Dates::MonthFirst),
@@ -275,6 +311,7 @@ pub fn set(l: Locale) {
 }
 
 /// Runs `f` with another look on this thread.
+#[cfg(test)]
 pub fn with<T>(l: Locale, f: impl FnOnce() -> T) -> T {
     let before = HERE.replace(Some(l));
     let out = f();
@@ -299,7 +336,11 @@ mod tests {
             ("sv", "1 234,56", "SEK"),
         ] {
             let l = Locale::from_name(name).unwrap();
-            assert_eq!((l.number_sample().as_str(), l.currency.code()), (sample, currency), "{name}");
+            assert_eq!(
+                (l.number_sample().as_str(), l.currency.code()),
+                (sample, currency),
+                "{name}"
+            );
         }
         assert_eq!(Locale::from_name("C.UTF-8"), None);
     }
@@ -319,6 +360,12 @@ mod tests {
             assert_eq!(eu.digits(typed).as_deref(), want, "{typed}");
         }
         assert_eq!(Locale::US.digits("1.234,56"), None);
-        assert_eq!(Locale::from_name("fr_FR").unwrap().digits("1 234,5").as_deref(), Some("1234.5"));
+        assert_eq!(
+            Locale::from_name("fr_FR")
+                .unwrap()
+                .digits("1 234,5")
+                .as_deref(),
+            Some("1234.5")
+        );
     }
 }

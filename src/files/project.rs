@@ -114,9 +114,7 @@ pub fn downloaded() -> Option<PathBuf> {
 
 fn parse<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => {
-            toml_edit::de::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-        }
+        Ok(text) => toml_edit::de::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -149,7 +147,9 @@ fn system() -> Option<Locale> {
 /// The project file for a folder: its own, or the nearest above it.
 fn project_file(dir: &Path) -> Option<PathBuf> {
     let dir = std::path::absolute(dir).ok()?;
-    dir.ancestors().map(|d| d.join(PROJECT)).find(|f| f.is_file())
+    dir.ancestors()
+        .map(|d| d.join(PROJECT))
+        .find(|f| f.is_file())
 }
 
 impl Settings {
@@ -218,7 +218,8 @@ impl Settings {
             out.rates = shared.rates.from(file.parent().unwrap_or(Path::new("/")));
         }
         if let Some(f) = &config {
-            out.rates.extend(user.rates.from(f.parent().unwrap_or(Path::new("/"))));
+            out.rates
+                .extend(user.rates.from(f.parent().unwrap_or(Path::new("/"))));
         }
         out.rates.extend(downloaded().filter(|f| f.is_file()));
         Ok(out)
@@ -288,5 +289,6 @@ pub fn set_user(key: &str, to: Option<&str>) -> Result<(), String> {
         ("clock", Some(v)) => doc[key] = value(v.parse::<i64>().map_err(|e| e.to_string())?),
         (_, Some(v)) => doc[key] = value(v),
     }
-    super::replace(&file, doc.to_string().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+    super::replace(&file, doc.to_string().as_bytes())
+        .map_err(|e| format!("{}: {e}", file.display()))
 }

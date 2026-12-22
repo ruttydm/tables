@@ -12,8 +12,6 @@ use super::money::Cur;
 
 /// Month-end tables are fine; a rate from last year isn't.
 const OLDEST: i64 = 45;
-/// Older than this is worth pointing out.
-pub const STALE: i64 = 7;
 
 /// Currencies held at a fixed rate to the dollar, which the ECB doesn't publish.
 const DOLLAR_PEGS: &[(&str, f64)] = &[
@@ -42,6 +40,8 @@ const REPLACED: &[(&str, f64, (i64, i64, i64))] = &[
 pub struct Rates {
     /// Units of the currency per euro, by day.
     by: BTreeMap<Cur, BTreeMap<i64, f64>>,
+    /// Less trusted ones, for days the others say nothing about.
+    behind: Option<Box<Rates>>,
 }
 
 /// One conversion rate and the day it is from.
@@ -59,7 +59,11 @@ impl Rates {
     }
 
     pub fn currencies(&self) -> impl Iterator<Item = (Cur, usize, i64, i64)> + '_ {
-        self.by.iter().filter_map(|(c, days)| {
+        let rest = self.behind.iter().flat_map(|b| {
+            let new = |(c, _): &(&Cur, _)| !self.by.contains_key(c);
+            b.by.iter().filter(new)
+        });
+        self.by.iter().chain(rest).filter_map(|(c, days)| {
             Some((
                 *c,
                 days.len(),
@@ -75,24 +79,30 @@ impl Rates {
         }
     }
 
-    /// Adds another table's rates where this one has none for the day.
+    /// Puts another table behind this one. A rate from it is used only where this one has none
+    /// near enough, so a project's own rates give everyone the same answers, whatever else they
+    /// have downloaded.
     pub fn fill_from(&mut self, other: &Self) {
-        for (cur, days) in &other.by {
-            let own = self.by.entry(*cur).or_default();
-            for (day, rate) in days {
-                own.entry(*day).or_insert(*rate);
-            }
+        match &mut self.behind {
+            _ if self.by.is_empty() => *self = other.clone(),
+            Some(b) => b.fill_from(other),
+            None => self.behind = Some(Box::new(other.clone())),
         }
+    }
+
+    fn near(&self, cur: Cur, day: i64) -> Option<(f64, i64)> {
+        let own = self.by.get(&cur).and_then(|days| {
+            let (at, rate) = days.range(..=day).next_back()?;
+            (day - at <= OLDEST).then_some((*rate, *at))
+        });
+        own.or_else(|| self.behind.as_ref()?.near(cur, day))
     }
 
     fn per_euro(&self, cur: Cur, day: i64) -> Option<(f64, i64)> {
         if cur == Cur::EUR {
             return Some((1.0, day));
         }
-        let fresh = |c: Cur| {
-            let (at, rate) = self.by.get(&c)?.range(..=day).next_back()?;
-            (day - at <= OLDEST).then_some((*rate, *at))
-        };
+        let fresh = |c: Cur| self.near(c, day);
         let code = cur.code();
         if let Some((_, rate, (y, m, d))) = REPLACED.iter().find(|(c, ..)| *c == code)
             && day >= date::serial(*y, *m, *d) as i64
@@ -138,19 +148,25 @@ impl Rates {
             .iter()
             .map(|h| h.trim().to_lowercase())
             .collect();
-        let find = |names: &[&str]| {
-            names
-                .iter()
-                .find_map(|n| head.iter().position(|h| h == n))
-        };
+        let find = |names: &[&str]| names.iter().find_map(|n| head.iter().position(|h| h == n));
         let day = find(&["rate_date", "date", "day", "time_period"]);
         let cur = find(&["currency", "ccy", "quote", "code"]);
-        let per_euro = find(&["currency_units_per_eur", "units_per_eur", "per_eur", "rate", "obs_value"]);
-        let in_euro = find(&["eur_per_unit", "eur_per_currency_unit", "rate_to_eur", "eur"]);
+        let per_euro = find(&[
+            "currency_units_per_eur",
+            "units_per_eur",
+            "per_eur",
+            "rate",
+            "obs_value",
+        ]);
+        let in_euro = find(&[
+            "eur_per_unit",
+            "eur_per_currency_unit",
+            "rate_to_eur",
+            "eur",
+        ]);
         let mut out = Self::default();
         // The ECB's own table has a column for each currency.
-        if cur.is_none() && day.is_some() {
-            let day = day.expect("checked");
+        if let (None, Some(day)) = (cur, day) {
             for row in &rows[1..] {
                 let Some(at) = row.get(day).and_then(|d| date::parse(d.trim())) else {
                     continue;
@@ -273,7 +289,28 @@ mod tests {
         let usd = r.find(cur("AED"), Cur::USD, day("2026-02-03")).unwrap();
         assert!((usd.rate - 1.0 / 3.6725).abs() < 1e-12);
         assert_eq!(r.find(cur("COP"), Cur::EUR, day("2026-02-03")), None);
-        assert_eq!(r.find(cur("BGN"), Cur::EUR, day("2027-02-03")).unwrap().rate, 1.0 / 1.95583);
+        assert_eq!(
+            r.find(cur("BGN"), Cur::EUR, day("2027-02-03"))
+                .unwrap()
+                .rate,
+            1.0 / 1.95583
+        );
+    }
+
+    #[test]
+    fn a_projects_rates_come_before_newer_ones_from_elsewhere() {
+        let mut own = Rates::from_csv("date,currency,per_eur\n2026-01-30,USD,1.2\n").unwrap();
+        let ecb = "date,USD,GBP\n2026-02-05,1.3,0.8\n2026-06-01,1.4,0.9\n";
+        own.fill_from(&Rates::from_csv(ecb).unwrap());
+        let at = |c, d| own.find(Cur::EUR, cur(c), day(d)).map(|r| r.rate);
+        assert_eq!(at("USD", "2026-02-10"), Some(1.2));
+        assert_eq!(
+            at("USD", "2026-06-02"),
+            Some(1.4),
+            "the project's is too old by then"
+        );
+        assert_eq!(at("GBP", "2026-02-10"), Some(0.8));
+        assert_eq!(own.currencies().count(), 2);
     }
 
     #[test]

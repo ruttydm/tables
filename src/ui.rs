@@ -1,9 +1,11 @@
 //! The window around the grid: the list of tables, the toolbar, the formula bar, and what floats
 //! over them.
 
+use std::borrow::Cow;
+
 use rune::{
-    Align, Color, Cx, El, Icon, Key, LocalTime, PointerPress, PopupItem, PopupMenu, ScrollSpec, Side,
-    Spring, Tx, col, el, icon, row, text, text_input,
+    Align, Color, Cx, El, Icon, Key, LocalTime, PointerPress, PopupItem, PopupMenu, ScrollSpec,
+    Side, Spring, Tx, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 
@@ -570,7 +572,7 @@ fn when(ms: i64, today: f64) -> String {
 
 fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
     let style = app.style();
-    let computed = app.calc.values().get(&app.sel().active);
+    let computed = app.calc.values().get(&app.shown_cell());
     let align = style.align.or(computed.map(|c| match c.value {
         Value::Num(_) | Value::Money(..) => HAlign::Right,
         Value::Bool(_) | Value::Err(_) => HAlign::Center,
@@ -867,6 +869,8 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
     if r.is_single() || app.editing.is_some() {
         return None;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = app.counted(r);
     let s = app.calc.summary(r);
     if s.filled < 2 {
         return None;
@@ -875,15 +879,14 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
         // Adding up leaves crumbs such as 0.30000000000000004.
         value::display(&Value::amount(n, cur), s.format, None)
     };
-    let mut parts: Vec<(&str, String)> = Vec::new();
-    let mut note = None;
+    let mut parts: Vec<(Cow<str>, String)> = Vec::new();
     if s.numbers > 1 && !matches!(s.format, Format::Date | Format::DateTime) {
         const MOST: usize = 4;
         for (i, (cur, sum)) in s.sums.iter().take(MOST).enumerate() {
-            parts.push((if i == 0 { "Sum" } else { "" }, shown(*sum, *cur)));
+            parts.push((if i == 0 { "Sum" } else { "" }.into(), shown(*sum, *cur)));
         }
         if s.sums.len() > MOST {
-            parts.push(("", format!("+{} more", s.sums.len() - MOST)));
+            parts.push(("".into(), format!("+{} more", s.sums.len() - MOST)));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -891,13 +894,12 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
             let plain = s.sums.iter().any(|(cur, _)| cur.is_none());
             if !plain && s.sums.iter().any(|(cur, _)| *cur != Some(to)) {
                 let (on, how) = app.rate_day();
-                match app.calc.total_in(app.counted(r), to, on) {
-                    Some(total) => {
-                        let total = Value::Money(total, to);
-                        parts.push(("≈", value::display(&total, Format::Currency, None)));
-                        note = Some(how);
-                    }
-                    None => note = Some(format!("no rate to {to} for every amount")),
+                if let Some(total) = app.calc.total_in(r, to, on) {
+                    let total = Value::Money(total, to);
+                    parts.push(("≈".into(), value::display(&total, Format::Currency, None)));
+                    parts.push((how.into(), String::new()));
+                } else {
+                    parts.push((format!("not every rate to {to}").into(), String::new()));
                 }
             }
         }
@@ -908,21 +910,22 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
             } else {
                 shown(mean, cur)
             };
-            parts.push(("Average", mean));
+            parts.push(("Average".into(), mean));
         }
     }
-    parts.push(("Count", locale::current().number(&s.filled.to_string())));
+    parts.push((
+        "Count".into(),
+        locale::current().number(&s.filled.to_string()),
+    ));
     let pairs = parts.into_iter().map(|(name, v)| {
-        let v = text(v).font(font(12.0, 600.0)).color(t.text);
-        if name.is_empty() {
-            return row().child(v);
-        }
-        row()
-            .gap(5.0)
-            .child(text(name).font(font(12.0, 400.0)).color(t.muted))
-            .child(v)
+        let name = (!name.is_empty()).then(|| {
+            text(name.into_owned())
+                .font(font(12.0, 400.0))
+                .color(t.muted)
+        });
+        let v = (!v.is_empty()).then(|| text(v).font(font(12.0, 600.0)).color(t.text));
+        row().gap(5.0).children(name).children(v)
     });
-    let note = note.map(|n| text(n).font(font(12.0, 400.0)).color(t.muted));
     Some(
         panel(t)
             .key("summary")
@@ -936,8 +939,7 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
             .items_center()
             .radius(t.r(16.0))
             .inert()
-            .children(pairs)
-            .children(note),
+            .children(pairs),
     )
 }
 

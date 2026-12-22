@@ -268,14 +268,7 @@ impl fmt::Display for Reference {
 pub struct Hidden(Vec<u32>);
 
 impl Hidden {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn len(&self) -> u32 {
-        self.0.len() as u32
-    }
-
+    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = u32> {
         self.0.iter().copied()
     }

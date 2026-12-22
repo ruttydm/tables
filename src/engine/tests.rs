@@ -515,7 +515,15 @@ fn column_names_round_trip() {
 /// A data file as the app opens one: positions in three currencies.
 fn positions() -> Sheet {
     let rows: &[&[&str]] = &[
-        &["booked", "name", "currency", "quantity", "price", "value_eur", "id"],
+        &[
+            "booked",
+            "name",
+            "currency",
+            "quantity",
+            "price",
+            "value_eur",
+            "id",
+        ],
         &["2026-01-05", "Alpha", "USD", "10", "4.7", "40", "0012"],
         &["2026-02-10", "Beta", "GBP", "2", "100", "240", "0013"],
         &["2026-03-15", "Gamma", "EUR", "1", "50", "50", "0014"],
@@ -628,7 +636,11 @@ fn formulas_read_columns_by_name() {
     assert_eq!(shown(&s, "H3"), "£200.00");
     assert_eq!(shown(&s, "H5"), "$25.00");
     s.enter(pos("F6"), "=SUM(value_eur)");
-    assert_eq!(shown(&s, "F6"), "€351.00", "a total isn't part of its own column");
+    assert_eq!(
+        shown(&s, "F6"),
+        "€351.00",
+        "a total isn't part of its own column"
+    );
     assert_eq!(s.data(), (7, 5));
     assert_eq!(ask("=SUM([nope])"), "#NAME?");
     assert_eq!(ask("=SUM(Quantity)"), "18", "case doesn't matter");
@@ -638,7 +650,10 @@ fn formulas_read_columns_by_name() {
 fn a_formula_can_fill_several_cells() {
     let mut s = positions();
     s.enter(pos("J1"), "=FILTER(name,quantity>=5)");
-    assert_eq!((shown(&s, "J1").as_str(), shown(&s, "J2").as_str()), ("Alpha", "Alpha"));
+    assert_eq!(
+        (shown(&s, "J1").as_str(), shown(&s, "J2").as_str()),
+        ("Alpha", "Alpha")
+    );
     s.enter(pos("K1"), "=UNIQUE(name)");
     assert_eq!(shown(&s, "K3"), "Gamma");
     s.enter(pos("L1"), "=COUNTA(K1:K9)");
@@ -650,7 +665,10 @@ fn a_formula_can_fill_several_cells() {
     s.enter(pos("M1"), "=GROUPBY(currency,quantity,\"SUM\")");
     let c = calc(&s);
     let at = |p: &str| c.display(&s, pos(p));
-    let got: Vec<String> = ["M1", "N1", "M2", "N2", "M3", "N3"].iter().map(|p| at(p)).collect();
+    let got: Vec<String> = ["M1", "N1", "M2", "N2", "M3", "N3"]
+        .iter()
+        .map(|p| at(p))
+        .collect();
     assert_eq!(got, ["EUR", "1", "GBP", "2", "USD", "15"]);
     s.enter(pos("P1"), "=SORT(FILTER(A2:E5,currency=\"USD\"),5,-1)");
     let c = calc(&s);
@@ -664,7 +682,10 @@ fn the_added_functions_match_known_results() {
     check_file(&[
         ("=LET(a,2,b,a*3,a+b)", "8"),
         ("=IRR(VSTACK(-100,60,60))*1", "0.1306623863"),
-        ("=ROUND(XIRR(VSTACK(-1000,1100),VSTACK(DATE(2025,1,1),DATE(2026,1,1))),6)", "10%"),
+        (
+            "=ROUND(XIRR(VSTACK(-1000,1100),VSTACK(DATE(2025,1,1),DATE(2026,1,1))),6)",
+            "10%",
+        ),
         ("=PERCENTILE(SEQUENCE(5),0.25)", "2"),
         ("=QUARTILE(SEQUENCE(4),3)", "3.25"),
         ("=QUARTER(DATE(2026,8,1))", "3"),

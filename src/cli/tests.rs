@@ -88,8 +88,17 @@ impl Drop for Dir {
 fn show_picks_orders_and_converts() {
     let d = Dir::new("show");
     let j = d.json(&[
-        "show", "p.csv", "--where", "currency=USD", "--sort", "-amount", "--in", "EUR", "--json",
-        "--cols", "name,amount",
+        "show",
+        "p.csv",
+        "--where",
+        "currency=USD",
+        "--sort",
+        "-amount",
+        "--in",
+        "EUR",
+        "--json",
+        "--cols",
+        "name,amount",
     ]);
     assert_eq!(j["matched"], 2);
     assert_eq!(j["rows"][0]["row"], 2);
@@ -100,11 +109,23 @@ fn show_picks_orders_and_converts() {
     );
     assert_eq!(j["rows"][1]["amount in EUR"]["amount"], 50);
     let text = d.ok(&["show", "p.csv", "--limit", "1", "--in", "EUR"]);
-    assert!(text.contains("amount in EUR") && text.contains("€80.00"), "{text}");
+    assert!(
+        text.contains("amount in EUR") && text.contains("€80.00"),
+        "{text}"
+    );
     assert!(text.contains("1 of 4 rows"), "{text}");
-    assert_eq!(d.ok(&["show", "p.csv", "D2:D3", "--csv"]), "amount\n100\n8\n");
-    assert!(d.fails(&["show", "p.csv", "--cols", "nope"]).contains("amount_eur"));
-    assert!(d.fails(&["show", "p.csv", "--colz", "x"]).contains("--cols"));
+    assert_eq!(
+        d.ok(&["show", "p.csv", "D2:D3", "--csv"]),
+        "amount\n100\n8\n"
+    );
+    assert!(
+        d.fails(&["show", "p.csv", "--cols", "nope"])
+            .contains("amount_eur")
+    );
+    assert!(
+        d.fails(&["show", "p.csv", "--colz", "x"])
+            .contains("--cols")
+    );
 }
 
 #[test]
@@ -114,7 +135,14 @@ fn sum_keeps_currencies_apart_and_says_which_rates_it_used() {
     assert_eq!(j["totals"].as_array().unwrap().len(), 3);
     assert_eq!(j["total"]["amount"], 145);
     let text = d.ok(&["sum", "p.csv", "amount", "--by", "name", "--in", "EUR"]);
-    for part in ["$150.00", "£8.00", "Total", "€145.00", "each row’s date", "1 USD = 0.8–1 EUR"] {
+    for part in [
+        "$150.00",
+        "£8.00",
+        "Total",
+        "€145.00",
+        "each row’s date",
+        "1 USD = 0.8–1 EUR",
+    ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
 }
@@ -123,10 +151,16 @@ fn sum_keeps_currencies_apart_and_says_which_rates_it_used() {
 fn calc_uses_names_and_reports_errors() {
     let d = Dir::new("calc");
     assert_eq!(d.ok(&["calc", "p.csv", "=SUM(amount_eur)"]), "€140.00\n");
-    assert_eq!(d.ok(&["calc", "p.csv", "SUMIN(\"EUR\",amount,date)"]), "€145.00\n");
+    assert_eq!(
+        d.ok(&["calc", "p.csv", "SUMIN(\"EUR\",amount,date)"]),
+        "€145.00\n"
+    );
     let (done, text) = d.run(&["calc", "p.csv", "=SUM(amount)"]);
     assert_eq!(done, Ok(1));
-    assert!(text.contains("#CUR!") && text.contains("mixes currencies"), "{text}");
+    assert!(
+        text.contains("#CUR!") && text.contains("mixes currencies"),
+        "{text}"
+    );
     assert_eq!(d.ok(&["calc", "=1+2"]), "3\n");
     assert_eq!(
         d.ok(&["calc", "p.csv", "=UNIQUE(name)"]),
@@ -140,11 +174,19 @@ fn set_changes_one_cell_and_asks_before_many() {
     let before = d.get("p.csv");
     let e = d.fails(&["set", "p.csv", "amount=1", "--where", "name=Alpha"]);
     assert!(e.contains("--all") && e.contains("row 4"), "{e}");
-    d.ok(&["set", "p.csv", "amount=1", "--where", "name=Alpha", "--all", "--dry-run"]);
+    d.ok(&[
+        "set",
+        "p.csv",
+        "amount=1",
+        "--where",
+        "name=Alpha",
+        "--all",
+        "--dry-run",
+    ]);
     assert_eq!(d.get("p.csv"), before);
     let text = d.ok(&["set", "p.csv", "amount=9.5", "--where", "name=Beta"]);
-    assert!(text.contains("D3 amount (Beta): 8.00 → 9.5"), "{text}");
-    assert_eq!(d.get("p.csv"), before.replace("GBP,8.00", "GBP,9.5"));
+    assert!(text.contains("D3 amount (Beta): 8.00 → 9.50"), "{text}");
+    assert_eq!(d.get("p.csv"), before.replace("GBP,8.00", "GBP,9.50"));
     d.ok(&["set", "p.csv", "D3=8.00"]);
     assert_eq!(d.get("p.csv"), before);
     assert!(d.fails(&["set", "p.csv", "amount=1"]).contains("--where"));
@@ -160,11 +202,27 @@ fn rows_and_columns_come_and_go() {
     d.ok(&["column", "p.csv", "half", "--formula", "=[@amount]/2"]);
     d.ok(&["set", "p.csv", "D6==SUM(amount_eur)"]);
     assert_eq!(d.get("p.csv"), before, "formulas stay out of the data");
-    d.ok(&["add", "p.csv", "name=Delta", "currency=USD", "amount=4", "date=2026-02-05"]);
-    assert_eq!(d.get("p.csv"), before.clone() + "2026-02-05,Delta,USD,4,\n");
+    d.ok(&[
+        "add",
+        "p.csv",
+        "name=Delta",
+        "currency=USD",
+        "amount=4",
+        "date=2026-02-05",
+    ]);
+    assert_eq!(
+        d.get("p.csv"),
+        before.clone() + "2026-02-05,Delta,USD,4.00,\n"
+    );
     let j = d.json(&["show", "p.csv", "--json"]);
-    assert_eq!(j["rows"][4]["half"], 2, "the column's formula covers the new row");
-    assert_eq!(j["rows"][5]["amount"], 140, "the total is still under the data");
+    assert_eq!(
+        j["rows"][4]["half"], 2,
+        "the column's formula covers the new row"
+    );
+    assert_eq!(
+        j["rows"][5]["amount"], 140,
+        "the total is still under the data"
+    );
     d.ok(&["delete", "p.csv", "6"]);
     assert_eq!(d.get("p.csv"), before);
     d.ok(&["sort", "p.csv", "amount_eur"]);
@@ -175,8 +233,17 @@ fn rows_and_columns_come_and_go() {
 fn new_files_start_from_their_headings() {
     let d = Dir::new("new");
     d.ok(&["new", "trips.csv", "date", "place", "cost_eur"]);
-    d.ok(&["add", "trips.csv", "date=2026-12-21", "place=Ghent", "cost_eur=€12.5"]);
-    assert_eq!(d.get("trips.csv"), "date,place,cost_eur\n2026-12-21,Ghent,12.5\n");
+    d.ok(&[
+        "add",
+        "trips.csv",
+        "date=2026-12-21",
+        "place=Ghent",
+        "cost_eur=€12.5",
+    ]);
+    assert_eq!(
+        d.get("trips.csv"),
+        "date,place,cost_eur\n2026-12-21,Ghent,12.5\n"
+    );
     assert!(d.fails(&["new", "trips.csv", "x"]).contains("already"));
 }
 
@@ -185,11 +252,17 @@ fn check_finds_what_does_not_add_up() {
     let d = Dir::new("check");
     let (done, text) = d.run(&["check", "p.csv"]);
     assert_eq!(done, Ok(0), "{text}");
-    assert!(text.contains("E4 amount_eur") && text.contains("-10% off"), "{text}");
+    assert!(
+        text.contains("E4 amount_eur") && text.contains("-10% off"),
+        "{text}"
+    );
     assert_eq!(d.run(&["check", "p.csv", "--strict"]).0, Ok(1));
     d.put("bad.csv", "a,a,n\n1,2,3\n1,2,3\n1,2,x\n1,2,3\n1,2,3\n");
     let (_, text) = d.run(&["check", "bad.csv"]);
-    assert!(text.contains("also called") && text.contains("isn’t a number"), "{text}");
+    assert!(
+        text.contains("also called") && text.contains("isn’t a number"),
+        "{text}"
+    );
     d.ok(&["set", "p.csv", "H1==SUM(amount)"]);
     let (done, text) = d.run(&["check", "p.csv"]);
     assert_eq!(done, Ok(1), "{text}");

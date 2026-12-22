@@ -30,10 +30,8 @@ pub fn watch(app: AppHandle<App>) {
         loop {
             std::thread::sleep(LOOK);
             let watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let now: Vec<(PathBuf, Stamp)> = watched
-                .iter()
-                .map(|(f, _)| (f.clone(), stamp(f)))
-                .collect();
+            let now: Vec<(PathBuf, Stamp)> =
+                watched.iter().map(|(f, _)| (f.clone(), stamp(f))).collect();
             // Half a file may be there while another program writes it, so it must hold still for
             // one look before it's read.
             if now != watched && now == told {
@@ -95,6 +93,7 @@ impl App {
             }
         }
         self.docs.sort_by_key(|d| std::cmp::Reverse(d.modified));
+        self.show(0);
     }
 
     /// Shows a file, adding it to the list if it's new there.
@@ -148,7 +147,11 @@ impl App {
         self.calc.world = self.settings.world(path.clone());
         let Some(path) = path else { return };
         let i = self.open;
-        if self.docs[i].file.as_ref().is_some_and(|f| f.table.is_none()) {
+        if self.docs[i]
+            .file
+            .as_ref()
+            .is_some_and(|f| f.table.is_none())
+        {
             match Table::open(&path) {
                 Ok((table, sheet)) => {
                     let doc = &mut self.docs[i];
@@ -194,7 +197,12 @@ impl App {
         }
         files.extend(library::shared().files());
         files.extend(self.settings.rates.clone());
-        files.extend(self.settings.project.clone().or_else(|| Some(self.folder()?.join(PROJECT))));
+        files.extend(
+            self.settings
+                .project
+                .clone()
+                .or_else(|| Some(self.folder()?.join(PROJECT))),
+        );
         files.extend(crate::files::project::config_file());
         let watched = files.into_iter().map(|f| (f.clone(), stamp(&f))).collect();
         *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = watched;
@@ -243,14 +251,19 @@ impl App {
         };
         if unsaved {
             let l = rune::LocalTime::at(now_ms());
-            let when = format!("{:04}-{:02}-{:02} {:02}.{:02}", l.year, l.month, l.day, l.hour, l.minute);
-            self.trouble = Some(match old.save_aside(&self.docs[i].sheet, &self.calc, &when) {
-                Ok(p) => format!(
-                    "Another program changed this file while you edited it. Your version is in {}.",
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(e) => e,
-            });
+            let when = format!(
+                "{:04}-{:02}-{:02} {:02}.{:02}",
+                l.year, l.month, l.day, l.hour, l.minute
+            );
+            self.trouble = Some(
+                match old.save_aside(&self.docs[i].sheet, &self.calc, &when) {
+                    Ok(p) => format!(
+                        "Another program changed this file while you edited it. Your version is in {}.",
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(e) => e,
+                },
+            );
         }
         match Table::open(&old.path) {
             Ok((table, sheet)) => {
@@ -332,9 +345,15 @@ impl App {
         match self.sheet().date_column() {
             Some(c) => {
                 let name = self.calc.display(self.sheet(), Pos::new(c, 0));
-                (crate::engine::On::Column(c), format!("at each row’s {name}"))
+                (
+                    crate::engine::On::Column(c),
+                    format!("at each row’s {name}"),
+                )
             }
-            None => (crate::engine::On::Day(now_serial().floor()), "at today’s rates".into()),
+            None => (
+                crate::engine::On::Day(now_serial().floor()),
+                "at today’s rates".into(),
+            ),
         }
     }
 

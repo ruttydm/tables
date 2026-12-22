@@ -51,17 +51,33 @@ impl Args {
             });
             let Some((name, joined)) = long else {
                 // `-5` and `-1.5%` are values, not options.
-                if arg.len() > 1 && arg.starts_with('-') && !arg[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+                if arg.len() > 1
+                    && arg.starts_with('-')
+                    && !arg[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                {
                     return Err(format!("There is no option {arg}."));
                 }
                 out.words.push(arg.clone());
                 continue;
             };
             let Some(f) = command.flags.iter().find(|f| f.name == name) else {
-                let alike = |f: &&&Flag| f.name.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
-                let near = command.flags.iter().max_by_key(alike).filter(|f| alike(f) > 1);
+                let alike = |f: &&&Flag| {
+                    f.name
+                        .bytes()
+                        .zip(name.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                };
+                let near = command
+                    .flags
+                    .iter()
+                    .max_by_key(alike)
+                    .filter(|f| alike(f) > 1);
                 let hint = near.map_or(String::new(), |f| format!(" Did you mean --{}?", f.name));
-                return Err(format!("`tables {}` has no option --{name}.{hint}", command.name));
+                return Err(format!(
+                    "`tables {}` has no option --{name}.{hint}",
+                    command.name
+                ));
             };
             let value = match (f.value.is_empty(), joined) {
                 (true, None) => String::new(),
@@ -101,7 +117,10 @@ impl Args {
 
     pub fn number(&self, name: &str) -> Result<Option<usize>, String> {
         self.get(name)
-            .map(|v| v.parse().map_err(|_| format!("--{name} needs a whole number, not {v:?}.")))
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| format!("--{name} needs a whole number, not {v:?}."))
+            })
             .transpose()
     }
 }

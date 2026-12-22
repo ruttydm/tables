@@ -108,7 +108,11 @@ impl Source {
         let mut calc = Calc::default();
         calc.world = settings.world(path);
         // Only formulas that read other tables need the app's.
-        if sheet.cells().values().any(|c| c.is_formula() && c.input.contains('!')) {
+        if sheet
+            .cells()
+            .values()
+            .any(|c| c.is_formula() && c.input.contains('!'))
+        {
             share_titles();
         }
         let mut out = Self {
@@ -177,7 +181,13 @@ impl Source {
             .filter(|c| {
                 // A column of only totals or notes under the table isn't one of its own.
                 let block = Rect::new(Pos::new(*c, 0), Pos::new(*c, rows.max(1) - 1));
-                *c < self.sheet.data().0 || self.calc.summary(block).filled > 0 || self.sheet.filled(block).iter().any(|p| !self.sheet.input(*p).is_empty())
+                *c < self.sheet.data().0
+                    || self.calc.summary(block).filled > 0
+                    || self
+                        .sheet
+                        .filled(block)
+                        .iter()
+                        .any(|p| !self.sheet.input(*p).is_empty())
             })
             .collect()
     }
@@ -185,12 +195,19 @@ impl Source {
     /// A column's heading, or its letter without one.
     pub fn name(&self, col: u32) -> String {
         let heading = self.heading(col);
-        if heading.is_empty() { col_name(col) } else { heading }
+        if heading.is_empty() {
+            col_name(col)
+        } else {
+            heading
+        }
     }
 
     pub fn heading(&self, col: u32) -> String {
         if self.sheet.header {
-            self.calc.display(&self.sheet, Pos::new(col, 0)).trim().to_string()
+            self.calc
+                .display(&self.sheet, Pos::new(col, 0))
+                .trim()
+                .to_string()
         } else {
             String::new()
         }
@@ -208,7 +225,10 @@ impl Source {
             })
             .ok_or_else(|| {
                 let all: Vec<String> = self.columns().iter().map(|c| self.name(*c)).collect();
-                format!("There is no column {name:?}. The columns are: {}.", all.join(", "))
+                format!(
+                    "There is no column {name:?}. The columns are: {}.",
+                    all.join(", ")
+                )
             })
     }
 
@@ -260,7 +280,12 @@ impl Source {
         if let Some(c) = self.sheet.date_column() {
             return Ok(On::Column(c));
         }
-        let all: Vec<String> = self.sheet.date_columns().iter().map(|c| self.name(*c)).collect();
+        let all: Vec<String> = self
+            .sheet
+            .date_columns()
+            .iter()
+            .map(|c| self.name(*c))
+            .collect();
         Err(if all.is_empty() {
             "The table has no dates, so say which day’s rates to use: --date 2026-12-21 or --date today.".into()
         } else {

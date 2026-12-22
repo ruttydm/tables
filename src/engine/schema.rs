@@ -76,14 +76,7 @@ impl Column {
             _ => {}
         }
         let (own, digits) = match split_amount(s) {
-            Some((neg, cur, d)) => (
-                Some(cur),
-                if neg {
-                    format!("-{d}")
-                } else {
-                    d.to_string()
-                },
-            ),
+            Some((neg, cur, d)) => (Some(cur), if neg { format!("-{d}") } else { d.to_string() }),
             None => (None, s.to_string()),
         };
         let (percent, digits) = match digits.strip_suffix('%') {
@@ -108,7 +101,9 @@ impl Column {
         }
         // `03/04/2026` in a column that isn't dates could be read two ways, so it stays text.
         match parse_literal(input) {
-            (v @ Value::Num(_), f @ (Format::Date | Format::DateTime)) if Days::Iso.read(s).is_some() => {
+            (v @ Value::Num(_), f @ (Format::Date | Format::DateTime))
+                if Days::Iso.read(s).is_some() =>
+            {
                 (v, f)
             }
             (Value::Bool(b), f) => (Value::Bool(b), f),
@@ -222,7 +217,9 @@ pub fn infer<'a>(
     // Columns that name a currency: by heading, or by holding nothing else.
     let codes: Vec<u32> = (0..headings.len() as u32)
         .filter(|c| {
-            let mut filled = (0..rows).map(|r| cell(r, *c).trim()).filter(|s| !s.is_empty());
+            let mut filled = (0..rows)
+                .map(|r| cell(r, *c).trim())
+                .filter(|s| !s.is_empty());
             let named = money::is_currency_heading(&headings[*c as usize]);
             let mut any = false;
             let all = filled.all(|s| {
@@ -295,8 +292,7 @@ fn kind(cells: &[&str], semicolons: bool, month_first: bool) -> Column {
     let most = |n: usize| n * 10 >= cells.len() * 8;
     let count = |f: &dyn Fn(&str) -> bool| cells.iter().filter(|s| f(s)).count();
 
-    let code =
-        |s: &str| s.len() > 1 && s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit());
+    let code = |s: &str| s.len() > 1 && s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit());
     if cells.iter().any(|s| code(s)) {
         column.format = Format::Text;
         return column;
@@ -306,7 +302,11 @@ fn kind(cells: &[&str], semicolons: bool, month_first: bool) -> Column {
         let timed = cells
             .iter()
             .any(|s| Days::Iso.read(s).is_some_and(|n| n.fract() != 0.0) || s.len() > 10);
-        column.format = if timed { Format::DateTime } else { Format::Date };
+        column.format = if timed {
+            Format::DateTime
+        } else {
+            Format::Date
+        };
         return column;
     }
     for sep in ['/', '.', '-'] {
@@ -362,7 +362,11 @@ fn kind(cells: &[&str], semicolons: bool, month_first: bool) -> Column {
 mod tests {
     use super::*;
 
-    fn look(headings: &[&str], rows: &[&[&'static str]], semicolons: bool) -> BTreeMap<u32, Column> {
+    fn look(
+        headings: &[&str],
+        rows: &[&[&'static str]],
+        semicolons: bool,
+    ) -> BTreeMap<u32, Column> {
         let headings: Vec<String> = headings.iter().map(|s| s.to_string()).collect();
         infer(
             &headings,
@@ -376,7 +380,15 @@ mod tests {
     #[test]
     fn amounts_find_their_currency() {
         let c = look(
-            &["currency", "price", "quantity", "market_value_eur", "fx_rate", "fee", "fee_currency"],
+            &[
+                "currency",
+                "price",
+                "quantity",
+                "market_value_eur",
+                "fx_rate",
+                "fee",
+                "fee_currency",
+            ],
             &[
                 &["USD", "4.7", "2", "8.1", "1.08", "1", "EUR"],
                 &["GBP", "5", "1", "6", "0.84", "2", "USD"],
@@ -395,22 +407,47 @@ mod tests {
         let c = look(
             &["a", "b", "c", "d", "e", "f", "g"],
             &[
-                &["1.234,56", "1,234", "0012", "21/12/2026", "2026-12-21", "4111111111111111", "12,5%"],
-                &["12,5", "5,000", "345", "03/04/2026", "2026-12-22", "4222222222222222", "3%"],
+                &[
+                    "1.234,56",
+                    "1,234",
+                    "0012",
+                    "21/12/2026",
+                    "2026-12-21",
+                    "4111111111111111",
+                    "12,5%",
+                ],
+                &[
+                    "12,5",
+                    "5,000",
+                    "345",
+                    "03/04/2026",
+                    "2026-12-22",
+                    "4222222222222222",
+                    "3%",
+                ],
             ],
             true,
         );
         assert_eq!(c[&0].digits, Digits::Points);
         assert_eq!(c[&1].digits, Digits::Points);
         assert_eq!(c[&2].format, Format::Text);
-        assert_eq!((c[&3].format, c[&3].days), (Format::Date, Days::DayFirst('/')));
+        assert_eq!(
+            (c[&3].format, c[&3].days),
+            (Format::Date, Days::DayFirst('/'))
+        );
         assert_eq!(c[&4].format, Format::Date);
         assert_eq!(c[&5], Column::default());
         assert_eq!(c[&6].format, Format::Percent);
         let none = |_| None;
         assert_eq!(c[&0].read("1.234,56", none).0, Value::Num(1234.56));
-        assert_eq!(c[&3].read("03/04/2026", none).0, Value::Num(date::serial(2026, 4, 3)));
-        assert_eq!(c[&5].read("4111111111111111", none).0, Value::text("4111111111111111"));
+        assert_eq!(
+            c[&3].read("03/04/2026", none).0,
+            Value::Num(date::serial(2026, 4, 3))
+        );
+        assert_eq!(
+            c[&5].read("4111111111111111", none).0,
+            Value::text("4111111111111111")
+        );
         assert_eq!(c[&0].write("-7.5"), "-7,5");
         assert_eq!(c[&3].write("2026-04-03"), "03/04/2026");
     }

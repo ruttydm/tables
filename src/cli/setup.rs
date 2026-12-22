@@ -45,7 +45,8 @@ fn start(files: &[PathBuf]) -> Result<(), String> {
         .stderr(std::process::Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut app, 0);
-    app.spawn().map_err(|e| format!("Can’t open the app: {e}"))?;
+    app.spawn()
+        .map_err(|e| format!("Can’t open the app: {e}"))?;
     Ok(())
 }
 
@@ -75,7 +76,11 @@ pub fn list(a: &Args) -> Done {
         .iter()
         .map(|d| {
             let (cols, rows) = d.sheet.used();
-            let title = if d.title.is_empty() { "Untitled" } else { &d.title };
+            let title = if d.title.is_empty() {
+                "Untitled"
+            } else {
+                &d.title
+            };
             vec![title.into(), format!("{cols} × {rows}"), d.id.clone()]
         })
         .collect();
@@ -87,7 +92,10 @@ pub fn config(a: &Args) -> Done {
     const KEYS: [&str; 4] = ["numbers", "dates", "clock", "currency"];
     if let Some(key) = a.words.first() {
         if !KEYS.contains(&key.as_str()) {
-            return Err(format!("There is no setting {key:?}. There are: {}.", KEYS.join(", ")));
+            return Err(format!(
+                "There is no setting {key:?}. There are: {}.",
+                KEYS.join(", ")
+            ));
         }
         let to = a.words.get(1).map(String::as_str);
         if to.is_none() && !a.has("unset") {
@@ -117,12 +125,23 @@ pub fn config(a: &Args) -> Done {
         show(Value::Money(-1234.5, l.currency), Format::Currency),
     ));
     if let Some(p) = &s.project {
-        text::out(&format!("\nHere, totals are in {} because of {}\n", s.currency, p.display()));
+        text::out(&format!(
+            "\nHere, totals are in {} because of {}\n",
+            s.currency,
+            p.display()
+        ));
     }
-    let now = show(Value::Num(date::serial(2026, 12, 21) + 0.6), Format::DateTime);
+    let now = show(
+        Value::Num(date::serial(2026, 12, 21) + 0.6),
+        Format::DateTime,
+    );
     text::out(&format!("\nA time looks like {now}.\n"));
     if let Some(f) = project::config_file() {
-        let made = if f.is_file() { "" } else { " (not there yet: these are the system’s)" };
+        let made = if f.is_file() {
+            ""
+        } else {
+            " (not there yet: these are the system’s)"
+        };
         text::note(&format!("Settings are in {}{made}", f.display()));
     }
     for r in &s.rates {
@@ -132,7 +151,11 @@ pub fn config(a: &Args) -> Done {
 }
 
 pub fn functions(a: &Args) -> Done {
-    let word = a.words.first().map(|w| w.to_lowercase()).unwrap_or_default();
+    let word = a
+        .words
+        .first()
+        .map(|w| w.to_lowercase())
+        .unwrap_or_default();
     let found: Vec<_> = FUNCTIONS
         .iter()
         .filter(|f| f.name.to_lowercase().contains(&word) || f.help.to_lowercase().contains(&word))
@@ -147,7 +170,12 @@ pub fn functions(a: &Args) -> Done {
         return Ok(0);
     }
     for f in &found {
-        text::out(&format!("{}({})\n    {}\n", text::bold(f.name), f.args, f.help));
+        text::out(&format!(
+            "{}({})\n    {}\n",
+            text::bold(f.name),
+            f.args,
+            f.help
+        ));
     }
     text::note(&count(found.len(), "function"));
     Ok(0)
@@ -166,12 +194,16 @@ pub fn skill(a: &Args) -> Done {
             continue;
         }
         let to = dir.join("skills/tables/SKILL.md");
-        crate::files::replace(&to, SKILL.as_bytes()).map_err(|e| format!("Can’t write {}: {e}", to.display()))?;
+        crate::files::replace(&to, SKILL.as_bytes())
+            .map_err(|e| format!("Can’t write {}: {e}", to.display()))?;
         text::note(&format!("Installed {}", to.display()));
         n += 1;
     }
     if n == 0 {
-        return Err("Neither Claude Code nor Codex is set up here: there is no ~/.claude or ~/.codex.".into());
+        return Err(
+            "Neither Claude Code nor Codex is set up here: there is no ~/.claude or ~/.codex."
+                .into(),
+        );
     }
     Ok(0)
 }

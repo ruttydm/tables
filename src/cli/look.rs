@@ -37,7 +37,9 @@ pub fn number(n: f64) -> Json {
     if n.fract() == 0.0 && n.abs() < 9e15 {
         return json!(n as i64);
     }
-    value::general(n, 15).parse::<f64>().map_or(json!(n), |n| json!(n))
+    value::general(n, 15)
+        .parse::<f64>()
+        .map_or(json!(n), |n| json!(n))
 }
 
 pub fn print_json(v: &Json) {
@@ -102,10 +104,6 @@ impl Used {
         }
     }
 
-    pub fn is_whole(&self) -> bool {
-        self.missing.is_empty() && self.undated == 0
-    }
-
     /// What a person needs to trust the numbers.
     pub fn notes(&self, s: &Source, to: Cur, on: On) -> Vec<String> {
         let mut out = Vec::new();
@@ -125,9 +123,16 @@ impl Used {
             let days = if first == last {
                 date::iso(*first as f64)
             } else {
-                format!("{} to {}", date::iso(*first as f64), date::iso(*last as f64))
+                format!(
+                    "{} to {}",
+                    date::iso(*first as f64),
+                    date::iso(*last as f64)
+                )
             };
-            out.push(format!("  1 {cur} = {rate} {to}, {}, rates of {days}", count(*n, "amount")));
+            out.push(format!(
+                "  1 {cur} = {rate} {to}, {}, rates of {days}",
+                count(*n, "amount")
+            ));
         }
         if self.oldest > 7 {
             out.push(format!(
@@ -244,14 +249,15 @@ pub fn show(a: &Args) -> Done {
             .iter()
             .copied()
             .filter(|c| {
-                rows.iter()
-                    .any(|r| matches!(s.calc.value(Pos::new(*c, *r)), Value::Money(_, cur) if cur != to))
+                rows.iter().any(
+                    |r| matches!(s.calc.value(Pos::new(*c, *r)), Value::Money(_, cur) if cur != to),
+                )
             })
             .collect(),
         None => Vec::new(),
     };
-    if to.is_some() && converted.is_empty() {
-        text::note(&format!("There are no amounts to convert to {}.", to.expect("checked")));
+    if let Some(to) = to.filter(|_| converted.is_empty()) {
+        text::note(&format!("There are no amounts to convert to {to}."));
     }
     let cell = |p: Pos| {
         let input = s.sheet.input(p);
@@ -365,7 +371,11 @@ pub fn show(a: &Args) -> Done {
         let most = if a.has("wide") { usize::MAX } else { 40 };
         text::out(&text::grid(&columns, &lines, most));
         let shown = rows.len();
-        let what = if a.has("where") { "matching row" } else { "row" };
+        let what = if a.has("where") {
+            "matching row"
+        } else {
+            "row"
+        };
         text::out(&text::dim(&if shown < all {
             format!("{shown} of {}. --limit 0 shows all.\n", count(all, what))
         } else {
@@ -400,7 +410,9 @@ fn describe(s: &Source, col: u32) -> Json {
         Format::DateTime => "datetime",
         Format::Percent => "percent",
         _ if !found.is_empty() => "currency",
-        _ if !values.is_empty() && values.iter().filter(|v| v.number().is_some()).count() * 2 > values.len() => {
+        _ if !values.is_empty()
+            && values.iter().filter(|v| v.number().is_some()).count() * 2 > values.len() =>
+        {
             "number"
         }
         _ if values.is_empty() => "empty",
@@ -490,7 +502,10 @@ pub fn columns(a: &Args) -> Done {
         })
         .collect();
     text::out(&text::grid(&columns, &rows, 48));
-    text::out(&text::dim(&format!("{}\n", count(s.data_rows().len(), "row"))));
+    text::out(&text::dim(&format!(
+        "{}\n",
+        count(s.data_rows().len(), "row")
+    )));
     Ok(0)
 }
 
@@ -509,10 +524,20 @@ pub fn sum(a: &Args) -> Done {
     }
     let cols = a.words[1..]
         .iter()
-        .flat_map(|w| if s.column(w).is_ok() { vec![w.as_str()] } else { w.split(',').collect() })
+        .flat_map(|w| {
+            if s.column(w).is_ok() {
+                vec![w.as_str()]
+            } else {
+                w.split(',').collect()
+            }
+        })
         .map(|w| s.column(w))
         .collect::<Result<Vec<_>, _>>()?;
-    let by = a.list("by").iter().map(|n| s.column(n)).collect::<Result<Vec<_>, _>>()?;
+    let by = a
+        .list("by")
+        .iter()
+        .map(|n| s.column(n))
+        .collect::<Result<Vec<_>, _>>()?;
     let rows = s.filtered(a)?;
     let to = s.target(a)?;
     let on = match to {
@@ -556,7 +581,11 @@ pub fn sum(a: &Args) -> Done {
     }
     let money = |n: f64, cur: Option<Cur>| match cur {
         Some(_) => value::display(&Value::amount(n, cur), Format::Currency, None),
-        None => value::display(&Value::Num(value::general(n, 15).parse().unwrap_or(n)), Format::Number, None),
+        None => value::display(
+            &Value::Num(value::general(n, 15).parse().unwrap_or(n)),
+            Format::Number,
+            None,
+        ),
     };
     if a.has("json") {
         let totals: Vec<Json> = groups
@@ -625,7 +654,11 @@ pub fn sum(a: &Args) -> Done {
     if to.is_some() && groups.len() > cols.len() {
         for (i, c) in cols.iter().enumerate() {
             let mut l = vec![String::new(); columns.len()];
-            l[0] = if cols.len() > 1 { format!("{} total", s.name(*c)) } else { "Total".into() };
+            l[0] = if cols.len() > 1 {
+                format!("{} total", s.name(*c))
+            } else {
+                "Total".into()
+            };
             let last = columns.len() - 1;
             l[last] = whole[i].map_or("incomplete".into(), |n| money(n, to));
             if by.is_empty() && cols.len() == 1 {
@@ -646,17 +679,30 @@ pub fn sum(a: &Args) -> Done {
         }
     }
     if skipped > 0 {
-        text::note(&format!("Left out: {} with an error.", count(skipped, "cell")));
+        text::note(&format!(
+            "Left out: {} with an error.",
+            count(skipped, "cell")
+        ));
     }
     if words > 0 {
-        text::note(&format!("Left out: {} with text instead of a number.", count(words, "cell")));
+        text::note(&format!(
+            "Left out: {} with text instead of a number.",
+            count(words, "cell")
+        ));
     }
     Ok(0)
 }
 
 pub fn calc(a: &Args) -> Done {
-    let first = a.words.first().ok_or("Which formula? For example: tables calc prices.csv '=SUM(price)'")?;
-    let (mut s, formulas) = if first.starts_with('=') || (a.words.len() == 1 && !crate::files::is_table(first.as_ref()) && !first.starts_with('@')) {
+    let first = a
+        .words
+        .first()
+        .ok_or("Which formula? For example: tables calc prices.csv '=SUM(price)'")?;
+    let (mut s, formulas) = if first.starts_with('=')
+        || (a.words.len() == 1
+            && !crate::files::is_table(first.as_ref())
+            && !first.starts_with('@'))
+    {
         let settings = super::source::settings(None)?;
         let sheet = crate::engine::Sheet::default();
         let mut s = Source::app(sheet, settings);
@@ -675,7 +721,11 @@ pub fn calc(a: &Args) -> Done {
     let at = Pos::new(s.calc.extent(&s.sheet).0 + 1, 0);
     let before = s.sheet.clone();
     for f in formulas {
-        let f = if f.starts_with('=') { f.clone() } else { format!("={f}") };
+        let f = if f.starts_with('=') {
+            f.clone()
+        } else {
+            format!("={f}")
+        };
         s.sheet = before.clone();
         // Not `enter`, which would take a first row for a heading.
         let cell = crate::engine::Cell {
@@ -732,7 +782,11 @@ pub fn calc(a: &Args) -> Done {
         }
     }
     if a.has("json") {
-        print_json(&if replies.len() == 1 { replies.remove(0) } else { json!(replies) });
+        print_json(&if replies.len() == 1 {
+            replies.remove(0)
+        } else {
+            json!(replies)
+        });
     }
     Ok(status)
 }
