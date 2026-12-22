@@ -203,6 +203,10 @@ impl Palette {
                 .over(0.62)
                 .legible(&[self.over(0.08)], self.fg, 4.5)
                 .color(),
+            secondary: self
+                .over(0.72)
+                .legible(&[self.over(0.08)], self.fg, 4.5)
+                .color(),
             faint: c(0.42),
             line: c(0.1),
             edge: c(0.16),

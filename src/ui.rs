@@ -570,6 +570,7 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
         Format::Currency => "Currency",
         Format::Percent => "Percent",
         Format::Date => "Date",
+        Format::DateTime => "Date and Time",
         Format::Text => "Plain Text",
     };
     let format = button(t, "format", "Number Format")
@@ -796,17 +797,21 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
     if s.filled < 2 {
         return None;
     }
-    let shown = |n: f64| value::display(&Value::Num(n), s.format, None);
+    let shown = |n: f64, cur| value::display(&Value::amount(n, cur), s.format, None);
     let mut parts = Vec::new();
     if s.numbers > 1 && s.format != Format::Date {
-        parts.push(("Sum", shown(s.sum)));
-        let mean = s.sum / s.numbers as f64;
-        let mean = if s.format == Format::Auto {
-            value::general(value::round_half_up(mean, 2), 12)
-        } else {
-            shown(mean)
-        };
-        parts.push(("Average", mean));
+        for (cur, sum) in &s.sums {
+            parts.push(("Sum", shown(*sum, *cur)));
+        }
+        if let [(cur, sum)] = s.sums[..] {
+            let mean = sum / s.numbers as f64;
+            let mean = if s.format == Format::Auto && cur.is_none() {
+                value::general(value::round_half_up(mean, 2), 12)
+            } else {
+                shown(mean, cur)
+            };
+            parts.push(("Average", mean));
+        }
     }
     parts.push(("Count", s.filled.to_string()));
     let pairs = parts.into_iter().map(|(name, v)| {

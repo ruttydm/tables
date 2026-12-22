@@ -585,12 +585,12 @@ mod agent {
             ("read_table", json!({"table": id, "range": "A1:"}), "range"),
             (
                 "write_cells",
-                json!({"table": id, "start": "ZZ99999", "rows": [["a"], ["b"], ["c"]]}),
+                json!({"table": id, "start": "ZZ499999", "rows": [["a"], ["b"], ["c"]]}),
                 "past the last cell",
             ),
             (
                 "format_cells",
-                json!({"table": id, "range": "A2:ZZ100000", "bold": true}),
+                json!({"table": id, "range": "A2:ZZ500000", "bold": true}),
                 "too many",
             ),
             (

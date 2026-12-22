@@ -10,6 +10,8 @@ mod app;
 mod connect;
 mod edit;
 mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
 mod grid;
 #[cfg(unix)]
 mod mcp;

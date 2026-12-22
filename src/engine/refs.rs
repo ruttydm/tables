@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// The largest sheet a reference may name.
-pub const MAX_ROWS: u32 = 100_000;
+pub const MAX_ROWS: u32 = 500_000;
 pub const MAX_COLS: u32 = 702;
 
 /// A cell's zero-based position. Ordered by column first, so a column range is one contiguous
