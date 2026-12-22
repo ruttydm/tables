@@ -199,6 +199,7 @@ fn formulas_read_other_files_and_catch_circles() {
     for (i, f) in [
         "=SUM('other.csv'!price_usd)",
         "='other.csv'!B2",
+        "=other.csv!B2+SUM(other.csv!price_usd)",
         "=XLOOKUP(\"Beta\",'other.csv'!A:A,'other.csv'!B:B)",
         "=FX(\"USD\",\"EUR\",DATE(2026,12,3))",
         "='missing.csv'!A1",
@@ -210,10 +211,12 @@ fn formulas_read_other_files_and_catch_circles() {
         s.enter(at(8, i as u32), f);
     }
     let calc = run(&t, &s);
-    let shown: Vec<String> = (0..6).map(|r| calc.display(&s, at(8, r))).collect();
+    let shown: Vec<String> = (0..7).map(|r| calc.display(&s, at(8, r))).collect();
     assert_eq!(
         shown,
-        ["$12.00", "$5.00", "$7.00", "0.8", "#REF!", "#CIRC!"]
+        [
+            "$12.00", "$5.00", "$17.00", "$7.00", "0.8", "#REF!", "#CIRC!"
+        ]
     );
 }
 

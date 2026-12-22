@@ -17,7 +17,7 @@ pub enum Tok {
         name: String,
         this: bool,
     },
-    /// `'fx.csv'!A1:B9` or `'fx.csv'![rate]`.
+    /// `'fx.csv'!A1:B9` or `fx.csv![rate]`. Only names with spaces or marks need the quotes.
     Far(Box<Far>),
     Err(ErrorKind),
     Op(Op),
@@ -176,12 +176,17 @@ pub fn tokenize(src: &str) -> (Vec<Token>, bool) {
                     this: true,
                 }
             }
-            b'\'' => {
-                let Some(end) = src[i + 1..].find('\'') else {
-                    return (out, false);
+            c if c == b'\'' || scan_book(b, i).is_some() => {
+                let book = if let Some(end) = scan_book(b, i) {
+                    &src[i..end]
+                } else {
+                    let Some(end) = src[i + 1..].find('\'') else {
+                        return (out, false);
+                    };
+                    &src[i + 1..i + 1 + end]
                 };
-                let book = src[i + 1..i + 1 + end].to_string();
-                i += end + 2;
+                let book = book.to_string();
+                i += book.len() + if c == b'\'' { 2 } else { 0 };
                 if b.get(i) != Some(&b'!') || book.is_empty() {
                     return (out, false);
                 }
@@ -264,6 +269,15 @@ pub fn tokenize(src: &str) -> (Vec<Token>, bool) {
         });
     }
     (out, true)
+}
+
+/// Where a table's name without quotes ends, as in `prices.csv!B2`, if one starts at `from`.
+fn scan_book(b: &[u8], from: usize) -> Option<usize> {
+    let len = b[from..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+        .count();
+    (len > 0 && b.get(from + len) == Some(&b'!')).then_some(from + len)
 }
 
 /// `[name]` or `[@name]` at the start of `s`: the name, whether it's this row's, and its length.

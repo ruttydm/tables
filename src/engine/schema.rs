@@ -461,7 +461,12 @@ mod tests {
             [None, None, From(0), From(1)]
         );
         assert_eq!(
-            from(&["currency", "account_currency", "amount", "exchange_to_amount"]),
+            from(&[
+                "currency",
+                "account_currency",
+                "amount",
+                "exchange_to_amount"
+            ]),
             [None, None, From(0), None]
         );
         assert_eq!(

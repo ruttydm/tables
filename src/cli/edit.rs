@@ -47,6 +47,8 @@ fn label(s: &Source, row: u32) -> String {
 
 /// Saves unless this is a rehearsal, and says what happened.
 fn finish(s: &mut Source, a: &Args, changes: &[Json], lines: &[String], what: &str) -> Done {
+    // "Add 1 row at the end" is said as "Added" once it has happened.
+    let (verb, what) = what.split_once(' ').unwrap_or((what, ""));
     let dry = a.has("dry-run");
     let mut errors = Vec::new();
     for (p, c) in s.calc.values() {
@@ -73,9 +75,12 @@ fn finish(s: &mut Source, a: &Args, changes: &[Json], lines: &[String], what: &s
     text::note(&if changes.is_empty() {
         "Nothing to change.".into()
     } else if dry {
-        format!("Would change {what}. Nothing was written.")
+        format!("Would {} {what}. Nothing was written.", verb.to_lowercase())
     } else {
-        format!("Changed {what}.")
+        format!(
+            "{verb}{} {what}.",
+            if verb.ends_with('e') { "d" } else { "ed" }
+        )
     });
     for (p, e) in errors.iter().take(5) {
         text::note(&format!("{p} shows {}: {}", e.text(), e.explain()));
@@ -129,9 +134,11 @@ fn compare(before: &Source, s: &Source) -> (Vec<Json>, Vec<String>) {
         if old == new && was == is {
             continue;
         }
-        let show = |input: &str, value: &str| match input.starts_with('=') && input != value {
-            true => format!("{value} ({input})"),
-            false if value.is_empty() && input.is_empty() => "empty".into(),
+        // A result reads as the table shows it; its formula is only news when it changed.
+        let show = |from: &Source, input: &str| match input.starts_with('=') {
+            true if old == new => from.calc.display(&from.sheet, p),
+            true => format!("{} ({input})", from.calc.display(&from.sheet, p)),
+            false if input.is_empty() => "empty".into(),
             false => input.to_string(),
         };
         json.push(json!({"cell": p.to_string(), "column": s.name(p.col), "row": p.row + 1, "from": was, "to": is,
@@ -140,8 +147,8 @@ fn compare(before: &Source, s: &Source) -> (Vec<Json>, Vec<String>) {
             "{p} {}{}: {} → {}",
             s.name(p.col),
             label(s, p.row),
-            show(old, &was),
-            show(new, &is)
+            show(before, old),
+            show(s, new)
         ));
     }
     (json, lines)
@@ -187,7 +194,7 @@ pub fn set(a: &Args) -> Done {
     }
     s.run();
     let (json, lines) = compare(&before, &s);
-    let what = count(json.len(), "cell");
+    let what = format!("Change {}", count(json.len(), "cell"));
     finish(&mut s, a, &json, &lines, &what)
 }
 
@@ -250,7 +257,7 @@ pub fn add(a: &Args) -> Done {
         lines.push(format!("row {}: {}", at + 1, cells.join(", ")));
     }
     s.run();
-    let what = format!("{} at the end", count(json.len(), "new row"));
+    let what = format!("Add {} at the end", count(json.len(), "row"));
     finish(&mut s, a, &json, &lines, &what)
 }
 
@@ -302,7 +309,7 @@ pub fn delete(a: &Args) -> Done {
         });
     }
     s.run();
-    let what = format!("the table by taking out {}", count(rows.len(), "row"));
+    let what = format!("Delete {}", count(rows.len(), "row"));
     finish(&mut s, a, &json, &lines, &what)
 }
 
@@ -326,7 +333,7 @@ pub fn sort(a: &Args) -> Done {
     } else {
         vec![json!({"sorted": region.to_string(), "by": s.name(col)})]
     };
-    let what = format!("the order of {}", count(region.rows() as usize, "row"));
+    let what = format!("Sort {}", count(region.rows() as usize, "row"));
     finish(&mut s, a, &json, &[], &what)
 }
 
@@ -437,7 +444,7 @@ pub fn column(a: &Args) -> Done {
     } else {
         vec![json!({"column": name, "changes": lines})]
     };
-    let what = format!("the column {name}");
+    let what = format!("Change the column {name}");
     finish(&mut s, a, &json, &lines, &what)
 }
 

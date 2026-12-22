@@ -879,14 +879,13 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
         // Adding up leaves crumbs such as 0.30000000000000004.
         value::display(&Value::amount(n, cur), s.format, None)
     };
+    let mut sums: Vec<(Cow<str>, String)> = Vec::new();
     let mut parts: Vec<(Cow<str>, String)> = Vec::new();
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut note: Option<(Cow<str>, String)> = None;
     if s.numbers > 1 && !matches!(s.format, Format::Date | Format::DateTime) {
-        const MOST: usize = 4;
-        for (i, (cur, sum)) in s.sums.iter().take(MOST).enumerate() {
-            parts.push((if i == 0 { "Sum" } else { "" }.into(), shown(*sum, *cur)));
-        }
-        if s.sums.len() > MOST {
-            parts.push(("".into(), format!("+{} more", s.sums.len() - MOST)));
+        for (i, (cur, sum)) in s.sums.iter().enumerate() {
+            sums.push((if i == 0 { "Sum" } else { "" }.into(), shown(*sum, *cur)));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -897,7 +896,7 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
                 if let Some(total) = app.calc.total_in(r, to, on) {
                     let total = Value::Money(total, to);
                     parts.push(("≈".into(), value::display(&total, Format::Currency, None)));
-                    parts.push((how.into(), String::new()));
+                    note = Some((how.into(), String::new()));
                 } else {
                     parts.push((format!("not every rate to {to}").into(), String::new()));
                 }
@@ -917,7 +916,29 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
         "Count".into(),
         locale::current().number(&s.filled.to_string()),
     ));
-    let pairs = parts.into_iter().map(|(name, v)| {
+    // A narrow window has no room for every currency, and then none for the day of the rates.
+    let room = app.viewport[2] - 36.0;
+    let fits = |most: usize, noted: bool| {
+        let mut all: Vec<_> = sums.iter().take(most).cloned().collect();
+        if sums.len() > most {
+            all.push(("".into(), format!("+{} more", sums.len() - most)));
+        }
+        let after = parts.len().min(usize::from(note.is_some()));
+        all.extend_from_slice(&parts[..after]);
+        all.extend(note.clone().filter(|_| noted));
+        all.extend_from_slice(&parts[after..]);
+        let letters: usize = all
+            .iter()
+            .map(|(name, v)| name.chars().count() + v.chars().count())
+            .sum();
+        let wide = 28.0 + letters as f32 * 7.4 + all.len() as f32 * 21.0;
+        (wide <= room).then_some(all)
+    };
+    let all = [(4, true), (3, true), (2, true), (2, false), (1, false)]
+        .into_iter()
+        .find_map(|(most, noted)| fits(most, noted))
+        .unwrap_or(parts);
+    let pairs = all.into_iter().map(|(name, v)| {
         let name = (!name.is_empty()).then(|| {
             text(name.into_owned())
                 .font(font(12.0, 400.0))
