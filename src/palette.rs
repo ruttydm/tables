@@ -134,6 +134,9 @@ impl Palette {
     pub fn tint(&self, t: Tint) -> Rgb {
         let (own, hue) = match t {
             Tint::Gray => return self.over(0.55),
+            // A grey accent stays grey.
+            Tint::Accent if self.accent.lch()[1] < 0.03 => return self.over(0.55),
+            Tint::Accent => return self.accent,
             Tint::Red => (self.red, 22.0),
             Tint::Orange => (self.orange, 52.0),
             Tint::Yellow => (self.yellow, 88.0),
@@ -169,6 +172,26 @@ impl Palette {
 
     pub fn ink(&self, t: Tint) -> Rgb {
         self.tint(t).legible(&[self.bg, self.fill(t)], self.fg, 4.5)
+    }
+
+    /// Bars and lines in charts: the theme's own colour, as long as it can be seen.
+    pub fn mark(&self, t: Tint) -> Rgb {
+        self.tint(t).legible(&[self.bg], self.fg, 2.0)
+    }
+
+    /// A cell filled with a colour at full strength, and text that reads on it.
+    pub fn solid(&self, t: Tint) -> (Rgb, Rgb) {
+        let face = if self.dark {
+            self.bg.mix(self.tint(t), 0.42)
+        } else {
+            self.ink(t)
+        };
+        let ink = if face.contrast(self.bg) >= face.contrast(self.fg) {
+            self.bg
+        } else {
+            self.fg
+        };
+        (face, ink)
     }
 
     /// The accent, as light or dark as it takes to read on `on`. A grey accent

@@ -115,6 +115,7 @@ Everything works on the file itself. No window has to be open.
 | `tables calc` | Work out a formula with the columns by name |
 | `tables set`, `add`, `delete`, `sort` | Change the data |
 | `tables column` | Add a worked out column, or change how one looks |
+| `tables look`, `card`, `chart`, `style` | [Dress a table](#looks) |
 | `tables check` | Look for mistakes in a file or a whole folder |
 | `tables diff` | See what changed, cell by cell |
 | `tables render` | Draw a table as a picture |
@@ -170,6 +171,33 @@ tables render invoices.csv A14:I24 --changes --theme light -o changes.png
 ```
 
 <img src="assets/render-changes.png" width="760" alt="A picture of the invoices, with two changed cells and one added row marked in yellow">
+
+## Looks
+
+A table can have a title, figures on cards and charts above its cells, and coloured headings, stripes, badges and bars in them.
+
+<img src="assets/look.png" width="900" alt="Invoices with a title, four figures on cards, a bar chart and a donut above a table with coloured headings, badges and bars">
+
+The window's toolbar stays as it is. You dress a table from the command line, or ask your agent to:
+
+```bash
+tables look invoices.csv --title Invoices --accent accent --stripes on --lines off
+tables card invoices.csv 'Still open' '=SUMIFS(in_eur,status,"sent")' --color orange
+tables chart invoices.csv 'By status' --kind donut --labels '=UNIQUE(status)' --values '=SUMIFS(in_eur,status,UNIQUE(status))'
+tables column invoices.csv status --title Status --badges paid=green,sent=blue
+tables column invoices.csv in_eur --title 'In euros' --show bars
+tables style invoices.csv A+2:H+2 --bold --fill accent --line above
+```
+
+| | |
+| --- | --- |
+| Charts | `bars`, `columns`, `line`, `donut` |
+| In a column (`--show`) | `bars`, `heat`, `signs` (green and red numbers), `badges` |
+| Colours | `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, and `accent` for your theme's own |
+
+Cards and charts take formulas, so they follow the data. `B+2` is the second row under the data, and `{B+2}` is that cell in a formula: both stay right when rows are added. Colours come from your theme, light or dark.
+
+It is all kept in the `.view.toml` file described under [Formulas](#formulas), and the CSV stays as it was.
 
 ## Agents
 

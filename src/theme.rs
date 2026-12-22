@@ -101,7 +101,7 @@ impl Theme {
             (Tint::Red, false) => 0xFFE3E0,
             (Tint::Orange, false) => 0xFFEAD5,
             (Tint::Yellow, false) => 0xFFF4C7,
-            (Tint::Green, false) => 0xDCF5E1,
+            (Tint::Green | Tint::Accent, false) => 0xDCF5E1,
             (Tint::Teal, false) => 0xD8F2F2,
             (Tint::Blue, false) => 0xDFECFF,
             (Tint::Purple, false) => 0xECE5FD,
@@ -110,7 +110,7 @@ impl Theme {
             (Tint::Red, true) => 0x532A28,
             (Tint::Orange, true) => 0x523620,
             (Tint::Yellow, true) => 0x4B4119,
-            (Tint::Green, true) => 0x1F4429,
+            (Tint::Green | Tint::Accent, true) => 0x1F4429,
             (Tint::Teal, true) => 0x1C4345,
             (Tint::Blue, true) => 0x22395C,
             (Tint::Purple, true) => 0x3D3159,
@@ -127,7 +127,7 @@ impl Theme {
             (Tint::Red, false) => 0xD0021B,
             (Tint::Orange, false) => 0xC04C00,
             (Tint::Yellow, false) => 0x8F6B00,
-            (Tint::Green, false) => 0x1B8040,
+            (Tint::Green | Tint::Accent, false) => 0x1B8040,
             (Tint::Teal, false) => 0x0B7A84,
             (Tint::Blue, false) => 0x0A62D0,
             (Tint::Purple, false) => 0x7D3FC2,
@@ -136,12 +136,51 @@ impl Theme {
             (Tint::Red, true) => 0xFF7B74,
             (Tint::Orange, true) => 0xFFA24D,
             (Tint::Yellow, true) => 0xF7CE46,
-            (Tint::Green, true) => 0x4CD673,
+            (Tint::Green | Tint::Accent, true) => 0x4CD673,
             (Tint::Teal, true) => 0x5CD5DE,
             (Tint::Blue, true) => 0x6CAEFF,
             (Tint::Purple, true) => 0xC79BFF,
             (Tint::Pink, true) => 0xFF86B5,
         })
+    }
+
+    /// A cell filled with a colour at full strength, and text that reads on it.
+    pub fn solid(&self, t: Tint) -> (Color, Color) {
+        if let Some(d) = &self.desktop {
+            let (face, ink) = d.solid(t);
+            return (face.color(), ink.color());
+        }
+        if self.dark {
+            (self.fill(t).mix(self.ink(t), 0.22), self.text)
+        } else {
+            (self.ink(t), self.bg)
+        }
+    }
+
+    /// Bars and lines in charts, and shades behind numbers when paler.
+    pub fn mark(&self, t: Tint) -> Color {
+        if let Some(d) = &self.desktop {
+            return d.mark(t).color();
+        }
+        if self.dark {
+            return self.ink(t).mix(self.bg, 0.12);
+        }
+        Color::srgb(match t {
+            Tint::Gray => 0xA3A3AA,
+            Tint::Red => 0xEF5350,
+            Tint::Orange => 0xF58B3C,
+            Tint::Yellow => 0xEDB82E,
+            Tint::Green | Tint::Accent => 0x2FB463,
+            Tint::Teal => 0x26B0BA,
+            Tint::Blue => 0x3B8BF0,
+            Tint::Purple => 0x9A6BE0,
+            Tint::Pink => 0xEA5C96,
+        })
+    }
+
+    /// Behind every other row.
+    pub fn stripe(&self, accent: Option<Tint>) -> Color {
+        accent.map_or(self.header, |a| self.bg.mix(self.fill(a), 0.4))
     }
 
     /// The outline of the nth reference in a formula being edited.
@@ -175,19 +214,22 @@ pub fn font(size: f32, weight: f32) -> TextStyle {
 }
 
 /// Cell text. Digits share one width so columns of numbers line up.
-pub fn cell_font(bold: bool, italic: bool) -> TextStyle {
+pub fn cell_font(bold: bool, italic: bool, size: Option<u8>) -> TextStyle {
     TextStyle {
         features: "'tnum' 1",
         italic,
-        ..font(13.0, if bold { 600.0 } else { 400.0 })
+        ..font(
+            size.map_or(13.0, f32::from),
+            if bold { 600.0 } else { 400.0 },
+        )
     }
 }
 
 /// Roughly how wide `s` draws in [`cell_font`]: enough to tell whether it fits its cell.
-pub fn text_width(s: &str, bold: bool) -> f32 {
+pub fn sized_width(s: &str, bold: bool, size: f32) -> f32 {
     if is_mono() {
         let cells = |c: char| if c < '\u{1100}' { 0.6 } else { 1.2 };
-        return s.chars().map(cells).sum::<f32>() * 12.0;
+        return s.chars().map(cells).sum::<f32>() * (size - 1.0);
     }
     let em: f32 = s
         .chars()
@@ -201,7 +243,7 @@ pub fn text_width(s: &str, bold: bool) -> f32 {
             _ => 1.0,
         })
         .sum();
-    em * 13.0 * if bold { 1.04 } else { 1.0 }
+    em * size * if bold { 1.04 } else { 1.0 }
 }
 
 macro_rules! icons {

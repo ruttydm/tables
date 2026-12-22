@@ -237,6 +237,51 @@ fn views_read_back_as_written() {
     assert_eq!(v.toml(), text);
 }
 
+/// References to rows under the data follow them when another program adds rows; those to other
+/// files, and braces in text, stay as they are.
+#[test]
+fn a_look_reads_rows_under_the_data_wherever_they_go() {
+    let dir = Dir::new("dressed");
+    let path = dir.put("p.csv", PRICES);
+    dir.put("q.csv", PRICES);
+    let view = "title = \"Prices\"\naccent = \"teal\"\nstripes = true\nlines = false\n\n\
+        [[card]]\nlabel = \"Total\"\nvalue = \"={C+2}\"\nnote = \"=\\\"{C+2}\\\"&COUNT(quantity)\"\n\n\
+        [[card]]\nlabel = \"Far\"\nvalue = \"=q.csv!C9\"\n\n\
+        [[chart]]\ntitle = \"All\"\nkind = \"bars\"\nlabels = \"name\"\nvalues = [\"quantity\"]\n\n\
+        [[column]]\nname = \"currency\"\ntitle = \"In\"\nshow = \"badges\"\n\n\
+        [column.badges]\nEUR = \"green\"\n\n\
+        [below.2]\nquantity = \"=SUM(quantity)\"\n";
+    dir.put("p.view.toml", view);
+    let (mut t, mut s) = Table::open(&path).unwrap();
+    assert_eq!(s.look.cards[0].value, "=C6");
+    s.set_width(0, 120.0);
+    save(&mut t, &s);
+    let text = dir.get("p.view.toml");
+    for part in [
+        "value = \"={C+2}\"",
+        "=q.csv!C9",
+        "accent = \"teal\"",
+        "lines = false",
+        "EUR = \"green\"",
+    ] {
+        assert!(text.contains(part), "{part}\n---\n{text}");
+    }
+    dir.put("p.csv", &(PRICES.to_string() + "Delta,USD,4,2,\r\n"));
+    let (t, s) = Table::open(&path).unwrap();
+    let top = run(&t, &s).top;
+    let shown = |i: usize| {
+        (
+            top.cards[i].0.shown(None, false),
+            top.cards[i].1.shown(None, false),
+        )
+    };
+    assert_eq!(shown(0), ("17".into(), "{C+2}4".into()));
+    assert_eq!(s.look.cards[1].value, "=q.csv!C9");
+    assert_eq!(top.plots[0].labels, ["Alpha", "Beta", "Gamma", "Delta"]);
+    assert_eq!(top.plots[0].values, [[10.0, 2.0, 1.0, 4.0]]);
+    assert_eq!(top.badges[&1]["eur"], crate::engine::Tint::Green);
+}
+
 /// Every CSV file named in `TABLES_CHECK`, a list of paths, opens and saves unchanged.
 #[test]
 fn files_given_come_back_byte_for_byte() {

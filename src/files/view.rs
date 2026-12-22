@@ -11,10 +11,11 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::filter::Filter;
+use crate::engine::look::{Card, Chart, ColumnLook, Look, Show};
 use crate::engine::parse::{references, shift_input};
-use crate::engine::refs::{MAX_COLS, MAX_ROWS, col_index};
+use crate::engine::refs::{Corner, MAX_COLS, MAX_ROWS, col_index};
 use crate::engine::schema::{Column, Money};
-use crate::engine::{Calc, Cell, Cur, Format, Pos, Rect, Sheet, Style, col_name};
+use crate::engine::{Calc, Cell, Cur, Format, Pos, Rect, Sheet, Style, Tint, col_name};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -25,6 +26,23 @@ pub struct View {
     /// How many columns stay in view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub freeze: Option<u32>,
+    /// Above the cells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The colour of the headings, bands and bars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<Tint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stripes: Option<bool>,
+    /// `false` for no lines between cells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub card: Vec<Card>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chart: Vec<Chart>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub column: Vec<ColumnView>,
     /// Rows under the data, by how far under it they are, then by column.
@@ -74,6 +92,15 @@ pub struct ColumnView {
     pub hidden: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// What the heading says instead of the column's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show: Option<Show>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Tint>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub badges: BTreeMap<String, Tint>,
 }
 
 /// A column's format, by the name a person would write.
@@ -99,6 +126,19 @@ impl Kind {
         ("date", Self::Date),
         ("datetime", Self::DateTime),
     ];
+
+    pub fn named(word: &str) -> Result<Self, String> {
+        (Self::ALL.iter())
+            .find(|(n, _)| *n == word.to_lowercase())
+            .map(|(_, k)| *k)
+            .ok_or_else(|| {
+                let all: Vec<&str> = Self::ALL.iter().map(|(n, _)| *n).collect();
+                format!(
+                    "There is no format {word:?}. Use one of {}.",
+                    all.join(", ")
+                )
+            })
+    }
 
     pub fn format(self) -> Format {
         match self {
@@ -203,6 +243,17 @@ impl View {
         let (cols, rows) = sheet.file.unwrap_or_default();
         let first = u32::from(sheet.header);
         sheet.freeze = self.freeze.unwrap_or(0).min(MAX_COLS);
+        let mut look = Look {
+            title: self.title.clone().unwrap_or_default(),
+            note: self.note.clone().unwrap_or_default(),
+            accent: self.accent,
+            stripes: self.stripes.unwrap_or(false),
+            bare: self.lines == Some(false),
+            cards: self.card.clone(),
+            charts: self.chart.clone(),
+            columns: BTreeMap::new(),
+        };
+        look.formulas(|f| *f = land(f, rows));
         let mut names = headings(sheet);
         let mut next = cols;
         let mut found = Vec::new();
@@ -233,8 +284,9 @@ impl View {
         for (col, c) in &found {
             let col = *col;
             if let Some(f) = &c.formula {
+                let f = land(f, rows);
                 for row in first..rows {
-                    let input = shift_input(f, 0, i64::from(row - first));
+                    let input = shift_input(&f, 0, i64::from(row - first));
                     let p = Pos::new(col, row);
                     let style = sheet.style(p);
                     let cell = Cell {
@@ -257,6 +309,12 @@ impl View {
             if let Some(f) = &c.filter {
                 sheet.set_filter(col, Some(Filter::parse(f)));
             }
+            *look.column(col) = ColumnLook {
+                title: c.title.clone(),
+                show: c.show,
+                color: c.color,
+                badges: c.badges.clone(),
+            };
             let from = c.currency_from.as_ref().and_then(|n| names.get(n).copied());
             let columns = Rc::make_mut(&mut sheet.columns);
             let column = columns.entry(col).or_default();
@@ -274,6 +332,8 @@ impl View {
                 (column.money, column.chosen) = (money, true);
             }
         }
+        look.tidy();
+        sheet.look = Rc::new(look);
         for (under, cells) in &self.below {
             let Some(n) = under.parse::<u32>().ok().filter(|n| *n > 0) else {
                 continue;
@@ -284,13 +344,13 @@ impl View {
                     col_index(name.strip_prefix('$')?)
                 });
                 if let Some(col) = col {
-                    sheet.enter(Pos::new(col, rows + n - 1), input);
+                    sheet.enter(Pos::new(col, rows + n - 1), &land(input, rows));
                 }
             }
         }
         for (at, input) in &self.cells {
             if let Some(p) = place(at, rows) {
-                sheet.enter(p, input);
+                sheet.enter(p, &land(input, rows));
             }
         }
         for (at, kept) in &self.formulas {
@@ -298,7 +358,7 @@ impl View {
                 && sheet.input(p) == kept.value
             {
                 let mut cell = sheet.cell(p).cloned().unwrap_or_default();
-                cell.input = kept.formula.as_str().into();
+                cell.input = land(&kept.formula, rows).into();
                 sheet.put(p, cell);
             }
         }
@@ -319,9 +379,23 @@ impl View {
             let name = sheet.input(Pos::new(col, 0));
             (names.get(name) == Some(&col)).then(|| name.to_string())
         };
+        let mut look = (*sheet.look).clone();
+        look.formulas(|f| {
+            if f.starts_with('=') {
+                *f = by_name(f, first, end.1, &heading);
+            }
+        });
+        let words = |s: String| (!s.is_empty()).then_some(s);
         let mut out = Self {
             header: (sheet.header != header).then_some(sheet.header),
             freeze: (sheet.freeze > 0).then_some(sheet.freeze),
+            title: words(look.title),
+            note: words(look.note),
+            accent: look.accent,
+            stripes: look.stripes.then_some(true),
+            lines: look.bare.then_some(false),
+            card: look.cards,
+            chart: look.charts,
             ..Self::default()
         };
         let mut done = BTreeSet::new();
@@ -345,14 +419,19 @@ impl View {
             let in_order = col < end.0 || (formula.is_some() && col == next);
             let column = sheet.columns.get(&col).copied().unwrap_or_default();
             let plain = inferred.get(&col).copied().unwrap_or_default();
+            let dress = look.columns.remove(&col).unwrap_or_default();
             let mut c = ColumnView {
+                title: dress.title,
+                show: dress.show,
+                color: dress.color,
+                badges: dress.badges,
                 at: (name.is_none() || !in_order).then(|| col_name(col)),
                 name,
                 decimals: column.decimals,
                 width: sheet.widths().get(&col).map(|w| *w as u32),
                 hidden: column.hidden.then_some(true),
                 filter: sheet.filters.get(&col).map(ToString::to_string),
-                formula,
+                formula: formula.map(|f| float(&f, end.1)),
                 ..ColumnView::default()
             };
             if column.chosen && (column.format, column.money) != (plain.format, plain.money) {
@@ -422,7 +501,72 @@ fn by_name(input: &str, first: u32, end: u32, heading: &impl Fn(u32) -> Option<S
             last = span.end;
         }
     }
+    float(&(out + &input[last..]), end)
+}
+
+/// A formula with references to rows under the data written by how far under it they are, such as
+/// `{D+2}`, so they stay right when other programs add or remove rows.
+fn float(input: &str, end: u32) -> String {
+    let corner = |c: Corner| match (c.col, c.row) {
+        (Some(col), Some(row)) if row.at >= end => {
+            let fixed = |abs| if abs { "$" } else { "" };
+            format!(
+                "{{{}{}+{}{}}}",
+                fixed(col.abs),
+                col_name(col.at),
+                fixed(row.abs),
+                row.at - end + 1
+            )
+        }
+        _ => c.to_string(),
+    };
+    let mut out = String::new();
+    let mut last = 0;
+    for (r, span) in references(input) {
+        out.push_str(&input[last..span.start]);
+        out.push_str(&corner(r.start));
+        if let Some(c) = r.end {
+            out.push(':');
+            out.push_str(&corner(c));
+        }
+        last = span.end;
+    }
     out + &input[last..]
+}
+
+/// What [`float`] wrote, as the sheet has it now.
+pub fn land(input: &str, end: u32) -> String {
+    if !input.starts_with('=') || !input.contains('{') {
+        return input.into();
+    }
+    let mut out = String::new();
+    let mut quote = None;
+    let mut rest = input;
+    while let Some(c) = rest.chars().next() {
+        if quote.is_none() && c == '{' {
+            let here = rest.find('}').and_then(|i| {
+                let (col, row) = rest[1..i].split_once('+')?;
+                let name = col.strip_prefix('$').unwrap_or(col);
+                col_index(name)?;
+                let (fixed, n) = row.strip_prefix('$').map_or(("", row), |n| ("$", n));
+                let n: u32 = n.parse().ok().filter(|n| *n > 0)?;
+                Some((i, format!("{col}{fixed}{}", end + n)))
+            });
+            if let Some((i, cell)) = here {
+                out.push_str(&cell);
+                rest = &rest[i + 1..];
+                continue;
+            }
+        }
+        match quote {
+            Some(q) if q == c => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// The formula a whole column has, as written in its first row.

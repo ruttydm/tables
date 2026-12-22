@@ -7,15 +7,17 @@ use serde_json::{Value as Json, json};
 
 use super::Done;
 use super::args::Args;
+use super::dress::{cells, tint};
 use super::look::{print_json, range};
 use super::source::{Source, currency};
 use super::table_word;
 use super::text::{self, count};
 use crate::edit::tidy;
 use crate::engine::filter::Filter;
+use crate::engine::look::Show;
 use crate::engine::schema::Money;
 use crate::engine::{Cell, Cur, Format, Pos, Sheet, Splice, Value};
-use crate::files::view::Kind;
+use crate::files::view::{Kind, land};
 use crate::files::{Table, csv::Csv};
 
 /// The most changes listed one by one.
@@ -46,7 +48,7 @@ fn label(s: &Source, row: u32) -> String {
 }
 
 /// Saves unless this is a rehearsal, and says what happened.
-fn finish(s: &mut Source, a: &Args, changes: &[Json], lines: &[String], what: &str) -> Done {
+pub fn finish(s: &mut Source, a: &Args, changes: &[Json], lines: &[String], what: &str) -> Done {
     // "Add 1 row at the end" is said as "Added" once it has happened.
     let (verb, what) = what.split_once(' ').unwrap_or((what, ""));
     let dry = a.has("dry-run");
@@ -113,7 +115,8 @@ fn guard(s: &Source, a: &Args, rows: &[u32]) -> Result<(), String> {
 
 /// Enters a value as an agent or script writes it: `1234.56`, `2026-12-21`, `=SUM(price)`.
 fn enter(sheet: &mut Sheet, p: Pos, value: &str) {
-    sheet.enter(p, &tidy(value));
+    let input = land(&tidy(value), sheet.data().1);
+    sheet.enter(p, &input);
 }
 
 /// Every cell that differs, results included.
@@ -175,7 +178,7 @@ pub fn set(a: &Args) -> Done {
         }
     } else {
         for (name, value) in &changes {
-            let Some(r) = range(name) else {
+            let Some(r) = range(name).or_else(|| cells(&s, name)) else {
                 s.column(name)?;
                 return Err(format!(
                     "Which row’s {name}? Add --where, or name the cell, such as C7."
@@ -372,6 +375,7 @@ pub fn column(a: &Args) -> Done {
         } else {
             format!("={f}")
         });
+        let f = land(&f, s.sheet.data().1);
         for r in rows.clone() {
             let p = Pos::new(col, r);
             let style = s.sheet.style(p);
@@ -388,13 +392,7 @@ pub fn column(a: &Args) -> Done {
     }
     let mut c = s.sheet.columns.get(&col).copied().unwrap_or_default();
     if let Some(f) = a.get("format") {
-        let (_, kind) = Kind::ALL
-            .iter()
-            .find(|(n, _)| *n == f.to_lowercase())
-            .ok_or_else(|| {
-                let all: Vec<&str> = Kind::ALL.iter().map(|(n, _)| *n).collect();
-                format!("There is no format {f:?}. Use one of {}.", all.join(", "))
-            })?;
+        let kind = Kind::named(f)?;
         c.format = kind.format();
         c.chosen = true;
         if !matches!(kind, Kind::Currency | Kind::Auto) {
@@ -437,6 +435,43 @@ pub fn column(a: &Args) -> Done {
         let test = (f != "none" && !f.is_empty()).then(|| Filter::parse(f));
         s.sheet.set_filter(col, test);
         lines.push(format!("{name} is filtered by {f}"));
+    }
+    if ["title", "show", "color", "badges"]
+        .iter()
+        .any(|f| a.has(f))
+    {
+        let look = std::rc::Rc::make_mut(&mut s.sheet.look);
+        let k = look.column(col);
+        if let Some(w) = a.get("title") {
+            k.title = (w != "none").then(|| w.to_string());
+            lines.push(format!("{name} is headed {w}"));
+        }
+        if let Some(w) = a.get("show") {
+            k.show = if w == "none" {
+                None
+            } else {
+                Some(Show::named(w).ok_or_else(|| {
+                    format!("Show it how? Use one of {}, none.", Show::WORDS.join(", "))
+                })?)
+            };
+            lines.push(format!("{name} shows {w}"));
+        }
+        if let Some(w) = a.get("color") {
+            k.color = tint(w)?;
+            lines.push(format!("{name} is drawn in {w}"));
+        }
+        for pair in a.list("badges") {
+            let (text, colour) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("{pair:?} isn’t a badge. Write one like paid=green."))?;
+            match tint(colour)? {
+                Some(t) => k.badges.insert(text.trim().into(), t),
+                None => k.badges.remove(text.trim()),
+            };
+            k.show = Some(Show::Badges);
+            lines.push(format!("{text} is {colour}"));
+        }
+        look.tidy();
     }
     s.run();
     let json = if s.sheet == before {

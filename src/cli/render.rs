@@ -202,6 +202,9 @@ fn draw(a: &Args) -> Done {
         Look::Plain { dark } => app.dark = Some(dark),
         Look::Themed(p) => app.desktop = Some(p),
     }
+    // What is above the cells is as high as the picture's width makes it.
+    let [w, _] = grid::size(&app);
+    app.viewport = [0.0, 0.0, w, 0.0];
     let [w, h] = grid::size(&app);
     app.viewport = [0.0, 0.0, w, h];
     app.band = grid::band(&app);
