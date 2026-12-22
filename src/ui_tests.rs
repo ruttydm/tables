@@ -1034,3 +1034,26 @@ date,client,currency,amount,paid
         assert!(d.w.rt.state.sheet().rows() < MAX_ROWS);
     }
 }
+
+#[test]
+fn a_window_with_only_files_opens_on_the_last_used() {
+    let dir = std::env::temp_dir().join(format!("tables-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = ["a.csv", "b.csv"].map(|n| dir.join(n));
+    for p in &paths {
+        std::fs::write(p, "name,price\nAlpha,12\n").unwrap();
+    }
+    let mut prefs = Prefs::memory();
+    store::save_ids(&mut prefs, &[]);
+    let files: Vec<(&std::path::PathBuf, i64)> = paths.iter().zip([5, 9]).collect();
+    prefs
+        .set("files", &serde_json::to_string(&files).unwrap())
+        .unwrap();
+    let mut app = App::with(prefs);
+    assert_eq!((app.docs.len(), app.doc().title.as_str()), (1, ""));
+    app.list_files();
+    assert_eq!((app.docs.len(), app.open), (2, 0));
+    assert!(app.doc().file.as_ref().unwrap().path.ends_with("b.csv"));
+    assert_eq!(app.sheet().input(pos("A2")), "Alpha");
+    std::fs::remove_dir_all(&dir).ok();
+}

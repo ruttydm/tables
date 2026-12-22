@@ -88,10 +88,16 @@ pub fn detached(sheet: &Sheet, calc: &Calc) -> Sheet {
 impl App {
     /// The files in the list from last time. Ones that have gone are dropped.
     pub fn list_files(&mut self) {
+        // The empty table a window starts with when there are none makes way for them.
+        let blank = matches!(&self.docs[..], [d]
+            if !d.is_file() && d.title.is_empty() && d.sheet == Sheet::default());
         for (path, modified) in store::load_files(&self.prefs) {
             if path.is_file() {
                 self.docs.push(file_doc(path, modified));
             }
+        }
+        if blank && self.docs.len() > 1 {
+            self.docs.remove(0);
         }
         self.docs.sort_by_key(|d| std::cmp::Reverse(d.modified));
         self.show(0);
