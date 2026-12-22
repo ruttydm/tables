@@ -25,6 +25,13 @@ const SETTLE: Duration = Duration::from_millis(700);
 /// How long quitting waits for the last edits to reach the folder.
 const FLUSH: Duration = Duration::from_secs(2);
 
+/// Where tables are without a folder to share them through.
+const HERE: &str = if cfg!(target_os = "macos") {
+    "On This Mac"
+} else {
+    "On This Computer"
+};
+
 /// What each table held, as a hash, when this Mac and the folder last agreed.
 pub type Synced = BTreeMap<String, u64>;
 
@@ -642,7 +649,7 @@ impl App {
     }
 
     pub fn place(&self) -> String {
-        (self.link.dir.as_deref()).map_or_else(|| "On This Mac".into(), place)
+        (self.link.dir.as_deref()).map_or_else(|| HERE.into(), place)
     }
 
     pub fn place_menu(&self) -> PopupMenu {
@@ -650,7 +657,7 @@ impl App {
         let within = |root: &Path| here.is_some_and(|dir| dir.starts_with(root));
         let drives = drives();
         let mut menu = PopupMenu::new()
-            .item(PopupItem::new("local", "On This Mac Only").checked(here.is_none()))
+            .item(PopupItem::new("local", format!("{HERE} Only")).checked(here.is_none()))
             .separator();
         for (name, root) in &drives {
             let id = format!("drive:{}", root.display());

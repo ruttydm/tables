@@ -1,8 +1,11 @@
 //! Colours, type, and icons.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rune::{Color, TextStyle};
 
 use crate::engine::Tint;
+use crate::palette::Palette;
 
 /// How many times faster than Rune's defaults everything in the window moves and fades.
 pub const PACE: f32 = 2.5;
@@ -28,6 +31,8 @@ pub struct Theme {
     pub panel: Color,
     pub shadow: Color,
     pub danger: Color,
+    /// The desktop's theme, where the window follows one.
+    pub desktop: Option<Palette>,
 }
 
 pub fn theme(dark: bool) -> Theme {
@@ -51,6 +56,7 @@ pub fn theme(dark: bool) -> Theme {
             panel: c(0x2C2C2F),
             shadow: Color::srgba(0x00000073),
             danger: c(0xFF6961),
+            desktop: None,
         }
     } else {
         Theme {
@@ -71,12 +77,21 @@ pub fn theme(dark: bool) -> Theme {
             panel: c(0xFFFFFF),
             shadow: Color::srgba(0x00000026),
             danger: c(0xD70015),
+            desktop: None,
         }
     }
 }
 
 impl Theme {
+    /// A corner radius, no rounder than the desktop's windows.
+    pub fn r(&self, radius: f32) -> f32 {
+        self.desktop.map_or(radius, |d| radius.min(d.rounding))
+    }
+
     pub fn fill(&self, t: Tint) -> Color {
+        if let Some(d) = &self.desktop {
+            return d.fill(t).color();
+        }
         Color::srgb(match (t, self.dark) {
             (Tint::Gray, false) => 0xF1F1F4,
             (Tint::Red, false) => 0xFFE3E0,
@@ -100,6 +115,9 @@ impl Theme {
     }
 
     pub fn ink(&self, t: Tint) -> Color {
+        if let Some(d) = &self.desktop {
+            return d.ink(t).color();
+        }
         Color::srgb(match (t, self.dark) {
             (Tint::Gray, false) => 0x75757A,
             (Tint::Red, false) => 0xD0021B,
@@ -136,8 +154,20 @@ impl Theme {
     }
 }
 
-pub const fn font(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight)
+/// Whether text is set in the desktop's monospace font.
+static MONO: AtomicBool = AtomicBool::new(false);
+
+pub fn use_mono() {
+    MONO.store(true, Ordering::Relaxed);
+}
+
+/// Monospace letters are wider, so they are set a point smaller.
+fn is_mono() -> bool {
+    MONO.load(Ordering::Relaxed)
+}
+
+pub fn font(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(if is_mono() { size - 1.0 } else { size }, weight)
 }
 
 /// Cell text. Digits share one width so columns of numbers line up.
@@ -151,6 +181,10 @@ pub fn cell_font(bold: bool, italic: bool) -> TextStyle {
 
 /// Roughly how wide `s` draws in [`cell_font`]: enough to tell whether it fits its cell.
 pub fn text_width(s: &str, bold: bool) -> f32 {
+    if is_mono() {
+        let cells = |c: char| if c < '\u{1100}' { 0.6 } else { 1.2 };
+        return s.chars().map(cells).sum::<f32>() * 12.0;
+    }
     let em: f32 = s
         .chars()
         .map(|c| match c {

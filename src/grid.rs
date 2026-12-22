@@ -585,7 +585,7 @@ fn marks(app: &App, t: &Theme, layer: Layer) -> Vec<El> {
             boxed(app, layer, c.rect)
                 .key("copied")
                 .border(1.0, t.accent.alpha(0.55))
-                .radius(2.0),
+                .radius(t.r(2.0)),
         );
     }
     if let Some(e) = &app.editing {
@@ -599,7 +599,7 @@ fn marks(app: &App, t: &Theme, layer: Layer) -> Vec<El> {
                             .key(format!("ref-{i}"))
                             .fill(c.alpha(0.08))
                             .border(1.5, c)
-                            .radius(2.0),
+                            .radius(t.r(2.0)),
                     );
                 }
             }
@@ -609,7 +609,7 @@ fn marks(app: &App, t: &Theme, layer: Layer) -> Vec<El> {
                 boxed(app, layer, Rect::cell(e.pos))
                     .key("selection")
                     .border(2.0, t.accent)
-                    .radius(2.0),
+                    .radius(t.r(2.0)),
             );
         }
         return out;
@@ -632,7 +632,7 @@ fn marks(app: &App, t: &Theme, layer: Layer) -> Vec<El> {
         boxed(app, layer, r)
             .key("selection")
             .border(2.0, t.accent)
-            .radius(2.0),
+            .radius(t.r(2.0)),
     );
     if let Some(Hold::Fill(dst)) = app.hold
         && meets(layer, dst)
@@ -642,7 +642,7 @@ fn marks(app: &App, t: &Theme, layer: Layer) -> Vec<El> {
                 .key("fill")
                 .fill(t.accent.alpha(0.06))
                 .border(1.0, t.accent)
-                .radius(2.0),
+                .radius(t.r(2.0)),
         );
     }
     let whole = r.max.row + 1 == app.sheet().rows() || r.max.col + 1 == app.sheet().cols();
@@ -659,7 +659,7 @@ fn marks(app: &App, t: &Theme, layer: Layer) -> Vec<El> {
                 .on_drag(fill_drag)
                 .child(
                     el().size(8.0, 8.0)
-                        .radius(4.0)
+                        .radius(t.r(4.0))
                         .fill(t.accent)
                         .border(1.5, t.bg),
                 ),
@@ -703,7 +703,7 @@ fn editor(app: &App, t: &Theme, layer: Layer, p: Pos, place: Place) -> El {
         .size(w + 2.0, ROW_H + 2.0)
         .fill(t.bg)
         .border(2.0, t.accent)
-        .radius(4.0)
+        .radius(t.r(4.0))
         .shadow(2.0, 10.0, t.shadow)
         .child(
             text_input(&app.input, cell_font(style.bold, style.italic))
@@ -753,7 +753,7 @@ fn letters(app: &App, t: &Theme, hair: f32) -> Vec<El> {
                 .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| resize(s, d, tx, c))
                 .child(
                     el().size(2.0, HEAD_H - 8.0)
-                        .radius(1.0)
+                        .radius(t.r(1.0))
                         .fill(t.accent)
                         .group_opacity(0.0, 1.0),
                 ),

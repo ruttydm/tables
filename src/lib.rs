@@ -13,6 +13,9 @@ mod engine;
 mod grid;
 #[cfg(unix)]
 mod mcp;
+#[cfg(target_os = "linux")]
+mod omarchy;
+mod palette;
 mod samples;
 mod store;
 mod swipe;
@@ -42,8 +45,14 @@ fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+#[cfg(test)]
 fn build(init: fn() -> App) -> rune::App<App> {
-    let app = rune::App::new(spec(init))
+    build_from(spec(init))
+}
+
+fn build_from(spec: AppSpec<App>) -> rune::App<App> {
+    let app = rune::App::new(spec)
+        .app_id(app::APP_ID)
         .titlebar(Titlebar::new(ui::BAR_H))
         .on_popup_menu(|s: &mut App, request, _| s.menu = Some(request))
         .on_close(leave)
@@ -114,12 +123,24 @@ fn menus() -> Vec<MenuItem<App>> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
-    let app = build(App::launch);
+    #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+    let mut spec = spec(App::launch);
+    #[cfg(target_os = "linux")]
+    if omarchy::palette().is_some()
+        && let Some(font) = omarchy::font()
+    {
+        let font: &'static str = font.leak();
+        spec.families = (font, font);
+        theme::use_mono();
+    }
+    let app = build_from(spec);
     #[cfg(not(target_arch = "wasm32"))]
     let app = {
         let handle = app.handle();
         app.on_ready(move |_| {
             sync::start(handle.clone());
+            #[cfg(target_os = "linux")]
+            omarchy::watch(handle.clone());
             #[cfg(unix)]
             {
                 mcp::listen(handle.clone());
