@@ -10,7 +10,6 @@ use crate::app::App;
 use crate::engine::locale::{self, Dates};
 use crate::engine::look::{Card, Chart, ChartKind, Figure, Plot, Shown};
 use crate::engine::{Format, Tint, Value, date, value};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::grid;
 use crate::theme::{Theme, font, icons, sized_width};
 
@@ -21,6 +20,12 @@ const CHART_W: f32 = 380.0;
 const CHART_H: f32 = 232.0;
 /// Inside a card or chart, to each side.
 const IN: f32 = 14.0;
+/// A line of the note under the title, and how many there may be.
+const NOTE_H: f32 = 20.0;
+const NOTE_LINES: usize = 3;
+/// A line of the note on a card, and how many there may be.
+const SAY_H: f32 = 16.0;
+const SAY_LINES: usize = 2;
 /// The narrowest picture that has room for this.
 pub const LEAST: f32 = 640.0;
 
@@ -67,10 +72,36 @@ fn room(app: &App) -> f32 {
 
 fn cards(app: &App) -> Rows {
     let all = &app.sheet().look.cards;
-    let noted = all.iter().any(|c| !c.note.is_empty());
-    let h = if noted { 82.0 } else { 64.0 };
     let most = if all.len() < 3 { 320.0 } else { f32::MAX };
-    Rows::of(all.len(), CARD_W, most, h, room(app))
+    let mut rows = Rows::of(all.len(), CARD_W, most, 64.0, room(app));
+    // Every card is as high as the longest note asks for.
+    let longest = all.iter().zip(&app.calc.top.cards);
+    let longest = longest.map(|(c, shown)| match c.note.is_empty() {
+        true => 0,
+        false => say(shown, rows.w).len().max(1),
+    });
+    rows.h = match longest.max().unwrap_or(0) {
+        0 => 64.0,
+        n => 66.0 + SAY_H * n as f32,
+    };
+    rows
+}
+
+/// The note on a card this wide.
+fn say(shown: &Shown, w: f32) -> Vec<String> {
+    let note = shown.note.shown(None, false);
+    folded(&note, w - 2.0 * IN, 11.5, SAY_LINES)
+}
+
+/// Text over as many lines as it needs, up to this many. The last one ends in dots when it
+/// doesn't fit.
+fn folded(s: &str, w: f32, size: f32, most: usize) -> Vec<String> {
+    let mut all = grid::lines(s, w, false, size);
+    if all.len() > most {
+        let rest = all.split_off(most - 1).join(" ");
+        all.push(rest);
+    }
+    all
 }
 
 fn charts(app: &App) -> Rows {
@@ -78,13 +109,23 @@ fn charts(app: &App) -> Rows {
     Rows::of(n, CHART_W, f32::MAX, CHART_H, room(app))
 }
 
+/// The note over as many lines as it needs, up to three.
+fn note_lines(app: &App) -> Vec<String> {
+    folded(&app.sheet().look.note, room(app), 13.0, NOTE_LINES)
+}
+
 /// The parts that are there, with how high each is.
 fn parts(app: &App) -> [f32; 4] {
     let look = &app.sheet().look;
+    let noted = if look.note.is_empty() {
+        0
+    } else {
+        note_lines(app).len()
+    };
     let part = |there: bool, h: f32| if there { h } else { 0.0 };
     [
         part(!look.title.is_empty(), 28.0),
-        part(!look.note.is_empty(), 20.0),
+        NOTE_H * noted as f32,
         part(!look.cards.is_empty(), GAP + cards(app).height()),
         part(!look.charts.is_empty(), GAP + charts(app).height()),
     ]
@@ -122,7 +163,10 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
         out = out.child(line(&look.title, 20.0, 700.0, t.text, EDGE - 2.0, title));
     }
     if note > 0.0 {
-        out = out.child(line(&look.note, 13.0, 400.0, t.muted, EDGE + title, note));
+        for (i, s) in note_lines(app).iter().enumerate() {
+            let y = EDGE + title + i as f32 * NOTE_H;
+            out = out.child(line(s, 13.0, 400.0, t.muted, y, NOTE_H));
+        }
     }
     let accent = look.accent.unwrap_or(Tint::Accent);
     let mut y = EDGE + title + note + GAP;
@@ -176,7 +220,9 @@ pub fn words(app: &App) -> Vec<grid::Word> {
         add(look.title.clone(), EDGE, EDGE + 19.0, 20.0);
     }
     if note > 0.0 {
-        add(look.note.clone(), EDGE, EDGE + title + 14.0, 13.0);
+        for (i, s) in note_lines(app).into_iter().enumerate() {
+            add(s, EDGE, EDGE + title + i as f32 * NOTE_H + 14.0, 13.0);
+        }
     }
     let spots = cards(app);
     for (i, (c, shown)) in look.cards.iter().zip(&app.calc.top.cards).enumerate() {
@@ -186,7 +232,9 @@ pub fn words(app: &App) -> Vec<grid::Word> {
         let size = fitting(&value, 21.0, spots.w - 2.0 * IN);
         add(c.label.clone(), x, y + 22.0, 12.0);
         add(value, x, y + 49.0, size);
-        add(shown.note.shown(None, false), x, y + 69.0, 11.5);
+        for (i, s) in say(shown, spots.w).into_iter().enumerate() {
+            add(s, x, y + 69.0 + i as f32 * SAY_H, 11.5);
+        }
     }
     out
 }
@@ -209,7 +257,7 @@ fn fitting(s: &str, most: f32, w: f32) -> f32 {
 }
 
 fn card(t: &Theme, c: &Card, all: &Shown, w: f32, h: f32) -> El {
-    let Shown { value, note, sign } = all;
+    let Shown { value, sign, .. } = all;
     let shown = value.shown(c.decimals, c.percent);
     let tint = c.tint(*sign);
     let ink = match (&value.value, tint) {
@@ -229,7 +277,17 @@ fn card(t: &Theme, c: &Card, all: &Shown, w: f32, h: f32) -> El {
     };
     let mut out = frame(t, w, h)
         .label(format!("{}: {shown}", c.label))
-        .child(line(c.label.clone(), 12.0, 500.0, t.muted, 9.0, 18.0))
+        .child(
+            // Next to it is the arrow of a card that leads somewhere.
+            line(c.label.clone(), 12.0, 500.0, t.muted, 9.0, 18.0).size(
+                if c.link.is_empty() {
+                    inner
+                } else {
+                    inner - 14.0
+                },
+                18.0,
+            ),
+        )
         .child(line(
             shown.clone(),
             fitting(&shown, 21.0, inner),
@@ -238,9 +296,9 @@ fn card(t: &Theme, c: &Card, all: &Shown, w: f32, h: f32) -> El {
             28.0,
             28.0,
         ));
-    let note = note.shown(None, false);
-    if !note.is_empty() {
-        out = out.child(line(note, 11.5, 400.0, t.muted, 57.0, 16.0));
+    for (i, s) in say(all, w).into_iter().enumerate() {
+        let y = 57.0 + i as f32 * SAY_H;
+        out = out.child(line(s, 11.5, 400.0, t.muted, y, SAY_H));
     }
     // A card leaves out cents that are there.
     if value.value.number().is_some() {
@@ -296,7 +354,12 @@ fn short(n: f64, like: &Figure) -> String {
     };
     let n = n / scale;
     let decimals = match () {
-        () if like.format == Format::Percent => 0,
+        () if like.format == Format::Percent => {
+            u8::from(n.abs() < 0.0995 && (n * 1e3).round() % 10.0 != 0.0)
+        }
+        () if n.abs() < 0.0995 && (n * 1e3).round() % 10.0 != 0.0 => 3,
+        () if n != 0.0 && n.abs() < 0.995 && like.value.currency().is_some() => 2,
+        () if n.abs() < 0.995 && (n * 100.0).round() % 10.0 != 0.0 => 2,
         () if unit == "M" || (n.abs() < 9.95 && (n * 10.0).round() % 10.0 != 0.0) => 1,
         () => 0,
     };
@@ -307,6 +370,28 @@ fn short(n: f64, like: &Figure) -> String {
         _ => Format::Number,
     };
     value::display(&v, format, Some(decimals)) + unit
+}
+
+/// The numbers beside a chart, with the decimals it takes to tell them apart.
+fn marks(ticks: &[f64], like: &Figure) -> Vec<String> {
+    let mut out: Vec<String> = ticks.iter().map(|n| short(*n, like)).collect();
+    let format = match like.value.currency() {
+        Some(_) => Format::Currency,
+        None if like.format == Format::Percent => Format::Percent,
+        None => Format::Number,
+    };
+    for decimals in 1..5 {
+        if out.windows(2).all(|w| w[0] != w[1]) {
+            break;
+        }
+        out = (ticks.iter())
+            .map(|n| {
+                let v = Value::amount(*n, like.value.currency());
+                value::display(&v, format, Some(decimals))
+            })
+            .collect();
+    }
+    out
 }
 
 /// Whether two colours are easily told from each other.
@@ -355,7 +440,10 @@ fn chart(t: &Theme, c: &Chart, plot: &Plot, accent: Tint, w: f32) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         );
-    let many = matches!(c.kind, ChartKind::Columns | ChartKind::Line) && plot.values.len() > 1;
+    let many = matches!(
+        c.kind,
+        ChartKind::Bars | ChartKind::Columns | ChartKind::Line
+    ) && plot.values.len() > 1;
     if many {
         for i in 0..plot.values.len() {
             let name = c.names.get(i).or(c.values.get(i)).cloned();
@@ -373,10 +461,7 @@ fn chart(t: &Theme, c: &Chart, plot: &Plot, accent: Tint, w: f32) -> El {
         }
     }
     out = out.child(head);
-    let empty = plot
-        .values
-        .iter()
-        .all(|v| v.iter().all(|n| *n == 0.0 || n.is_nan()));
+    let empty = plot.is_empty();
     let below = plot.values.iter().flatten().any(|n| *n < 0.0);
     let trouble = match &plot.error {
         Some(e) => Some(e.clone()),
@@ -397,8 +482,9 @@ fn chart(t: &Theme, c: &Chart, plot: &Plot, accent: Tint, w: f32) -> El {
                 .child(text(e).font(font(12.0, 400.0)).color(t.muted)),
         ),
         None => body.children(match c.kind {
+            ChartKind::Bars if many => pairs(t, plot, size, &tint),
             ChartKind::Bars => bars(t, plot, size, &c.colors, accent),
-            ChartKind::Donut => donut(t, plot, size, &tint),
+            ChartKind::Donut => donut(t, plot, size, c.colors.len(), &tint),
             ChartKind::Columns | ChartKind::Line => upright(t, c, plot, size, &tint),
             ChartKind::Scatter => scatter(t, c, plot, size, &tint),
         }),
@@ -500,6 +586,69 @@ fn bars(t: &Theme, plot: &Plot, [w, h]: [f32; 2], colors: &[Tint], accent: Tint)
     out
 }
 
+/// Bars for several numbers behind each label: one thin bar for each, under one another.
+fn pairs(t: &Theme, plot: &Plot, [w, h]: [f32; 2], tint: &dyn Fn(usize) -> Tint) -> Vec<El> {
+    if plot.like.is_empty() {
+        return Vec::new();
+    }
+    let n = plot.values.len();
+    let at = |s: usize, i: usize| plot.values[s].get(i).copied().unwrap_or(0.0);
+    let like = |s: usize| &plot.like[s.min(plot.like.len() - 1)];
+    let all: Vec<usize> = (0..plot.labels.len())
+        .filter(|&i| !plot.labels[i].is_empty() || (0..n).any(|s| at(s, i) != 0.0))
+        .collect();
+    let fits = (h / (n as f32 * 12.0 + 5.0)).max(2.0) as usize;
+    let cut = all.len() > fits;
+    let shown = if cut { fits - 1 } else { all.len() };
+    let rest = if cut { 17.0 } else { 0.0 };
+    let step = ((h - rest) / shown.max(1) as f32).min(n as f32 * 16.0 + 8.0);
+    let top = (h - rest - step * shown as f32) / 2.0;
+    let wide = |s: &str| sized_width(s, false, 11.0) + 4.0;
+    let some = &all[..shown];
+    let names = (some.iter().map(|&i| wide(&plot.labels[i])))
+        .fold(0.0, f32::max)
+        .min(w * 0.36);
+    let each = || (some.iter()).flat_map(|&i| (0..n).map(move |s| (s, i)));
+    let numbers = (each().map(|(s, i)| wide(&short(at(s, i), like(s))))).fold(0.0, f32::max);
+    let left = names + 8.0;
+    let lo = each().map(|(s, i)| at(s, i)).fold(0.0, f64::min);
+    let hi = each().map(|(s, i)| at(s, i)).fold(0.0, f64::max);
+    let per = (w - left - numbers - 6.0) / (hi - lo).max(f64::MIN_POSITIVE) as f32;
+    let zero = left - lo as f32 * per;
+    let line = (step - 5.0) / n as f32;
+    let mut out = Vec::new();
+    for (k, &i) in some.iter().enumerate() {
+        let y = top + k as f32 * step;
+        let name = &plot.labels[i];
+        out.push(label(t, name.clone(), 0.0, y, names, step, Align::End));
+        for s in 0..n {
+            let v = at(s, i);
+            let long = (v.abs() as f32 * per).max(1.5);
+            let x = if v < 0.0 { zero - long } else { zero };
+            let y = y + 2.5 + s as f32 * line;
+            out.push(
+                el().absolute(x, y + 1.0)
+                    .size(long, line - 2.0)
+                    .radius(t.r(2.0))
+                    .fill(t.mark(tint(s))),
+            );
+            let end = if v < 0.0 { zero } else { x + long };
+            let said = short(v, like(s));
+            let number = label(t, said, end + 6.0, y, numbers, line, Align::Start);
+            out.push(number.color(t.text));
+        }
+        let over = el().key(format!("bar-{k}")).absolute(0.0, y).size(w, step);
+        let said: Vec<String> = (0..n).map(|s| full(at(s, i), like(s))).collect();
+        out.push(tip(over.radius(t.r(4.0)).hover(t.hover), name, said));
+    }
+    if cut {
+        let more = format!("and {} more", all.len() - shown);
+        let y = top + shown as f32 * step;
+        out.push(label(t, more, left, y, w - left, rest, Align::Start));
+    }
+    out
+}
+
 /// Round steps that cover `lo` to `hi` in about `n` parts.
 fn steps(lo: f64, hi: f64, n: f64) -> Vec<f64> {
     let rough = (hi - lo).max(f64::MIN_POSITIVE) / n;
@@ -579,15 +728,15 @@ fn upright(
     let (lo, hi) = (ticks[0], ticks[ticks.len() - 1]);
     let tall = h - FOOT;
     let y = |n: f64| 6.0 + ((hi - n) / (hi - lo)) as f32 * (tall - 6.0);
-    let side = (ticks.iter())
-        .map(|n| sized_width(&short(*n, &like), false, 11.0))
+    let texts = marks(&ticks, &like);
+    let side = (texts.iter())
+        .map(|s| sized_width(s, false, 11.0))
         .fold(0.0, f32::max)
         + 10.0;
     let mut out = Vec::new();
-    for n in &ticks {
+    for (n, s) in ticks.iter().zip(texts) {
         let faint = if *n == 0.0 { t.edge } else { t.line };
         out.push(el().absolute(side, y(*n)).size(w - side, 1.0).fill(faint));
-        let s = short(*n, &like);
         out.push(label(t, s, 0.0, y(*n) - 8.0, side - 8.0, 16.0, Align::End));
     }
     let slot = (w - side) / count.max(1) as f32;
@@ -846,21 +995,36 @@ fn path(points: &[[f32; 2]]) -> String {
         .join(" ")
 }
 
-fn donut(t: &Theme, plot: &Plot, [w, h]: [f32; 2], tint: &dyn Fn(usize) -> Tint) -> Vec<El> {
+/// `chosen` is how many parts have a colour of their own.
+fn donut(
+    t: &Theme,
+    plot: &Plot,
+    [w, h]: [f32; 2],
+    chosen: usize,
+    tint: &dyn Fn(usize) -> Tint,
+) -> Vec<El> {
     let (Some(values), Some(like)) = (plot.values.first(), plot.like.first()) else {
         return Vec::new();
     };
     let mut parts: Vec<(String, f64)> = (plot.labels.iter().cloned())
         .zip(values.iter().copied())
-        .filter(|(_, n)| *n > 0.0)
         .collect();
-    parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // The largest comes first. A part keeps the colour given to it where it stood, and colours
+    // nobody chose go round in the order drawn.
+    let mut order: Vec<usize> = (0..parts.len()).filter(|i| parts[*i].1 > 0.0).collect();
+    order.sort_by(|a, b| parts[*b].1.total_cmp(&parts[*a].1));
+    parts = order.iter().map(|i| parts[*i].clone()).collect();
     const MOST: usize = 8;
     if parts.len() > MOST {
         let rest = parts.split_off(MOST - 1);
         let n = rest.len();
         parts.push((format!("{n} others"), rest.iter().map(|p| p.1).sum()));
+        order.truncate(MOST - 1);
     }
+    let tint = |i: usize| match order.get(i) {
+        Some(from) if *from < chosen => tint(*from),
+        _ => tint(i),
+    };
     let total: f64 = parts.iter().map(|p| p.1).sum();
     let (r, hole) = (h / 2.0 - 2.0, h / 2.0 * 0.62);
     let (cx, cy) = (r + 2.0, h / 2.0);
@@ -984,12 +1148,44 @@ fn donut(t: &Theme, plot: &Plot, [w, h]: [f32; 2], tint: &dyn Fn(usize) -> Tint)
 #[cfg(test)]
 mod tests {
     use super::date::parse;
-    use super::{moments, steps};
+    use super::{moments, pairs, short, steps};
+    use crate::engine::look::{Figure, Plot};
+    use crate::engine::money::Cur;
+    use crate::engine::{Tint, Value};
+    use crate::theme::theme;
 
     #[test]
     fn steps_are_round_and_cover_everything() {
         assert_eq!(steps(0.0, 20035.0, 4.0), [0.0, 10000.0, 20000.0, 30000.0]);
         assert_eq!(steps(-3.0, 7.0, 4.0), [-5.0, -2.5, 0.0, 2.5, 5.0, 7.5]);
+    }
+
+    #[test]
+    fn bars_draw_every_series() {
+        let plot = Plot {
+            labels: ["Food", "Rent", "Fun"].map(String::from).to_vec(),
+            values: vec![vec![5.0, 9.0, 2.0], vec![4.0, 9.0, 3.0]],
+            like: vec![Figure::default(); 2],
+            ..Plot::default()
+        };
+        let tint = |i: usize| [Tint::Blue, Tint::Orange][i];
+        // For each label its name and what to point at, and a bar and a number for each series.
+        let drawn = pairs(&theme(true), &plot, [360.0, 160.0], &tint);
+        assert_eq!(drawn.len(), 3 * (2 + 2 * 2));
+    }
+
+    #[test]
+    fn small_prices_keep_what_tells_them_apart() {
+        let like = |cur: Option<&str>| Figure {
+            value: Value::amount(0.0, cur.and_then(Cur::new)),
+            ..Figure::default()
+        };
+        let said = |n: f64| short(n, &like(Some("USD")));
+        assert_eq!(said(0.018), "$0.018");
+        assert_eq!(said(0.1), "$0.10");
+        assert_eq!(said(0.36), "$0.36");
+        assert_eq!(said(12_300.0), "$12k");
+        assert_eq!(short(0.5, &like(None)), "0.5");
     }
 
     #[test]

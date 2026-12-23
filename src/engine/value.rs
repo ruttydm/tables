@@ -191,12 +191,19 @@ impl Value {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
     #[default]
+    #[serde(alias = "auto")]
     Auto,
+    #[serde(alias = "number")]
     Number,
+    #[serde(alias = "currency")]
     Currency,
+    #[serde(alias = "percent")]
     Percent,
+    #[serde(alias = "date")]
     Date,
+    #[serde(alias = "text")]
     Text,
+    #[serde(alias = "datetime")]
     DateTime,
 }
 

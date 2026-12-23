@@ -407,6 +407,22 @@ impl Env<'_> {
         let books = self.world.books.as_ref().ok_or(ErrorKind::Ref)?;
         let book = books.open(&f.book, self.world.path.as_ref())?;
         let rect = match &f.cells {
+            // `prices.csv!nw2031` looks like a cell. When there's none there but a column is
+            // called that, the column is meant.
+            FarCells::Ref(r) if r.rect().is_single() => {
+                let at = r.rect().min;
+                let (_, rows) = book.calc.extent(&book.sheet);
+                (at.row >= rows)
+                    .then(|| {
+                        Names::of(&book.sheet).rect(
+                            &at.to_string(),
+                            false,
+                            Pos::new(u32::MAX, u32::MAX),
+                        )
+                    })
+                    .flatten()
+                    .unwrap_or(r.rect())
+            }
             FarCells::Ref(r) => r.rect(),
             FarCells::Column(name) => Names::of(&book.sheet)
                 .rect(name, false, Pos::new(u32::MAX, u32::MAX))

@@ -349,6 +349,13 @@ pub struct Plot {
     pub error: Option<String>,
 }
 
+impl Plot {
+    /// Whether it holds nothing but blanks and zeros.
+    pub fn is_empty(&self) -> bool {
+        (self.values.iter().flatten()).all(|n| *n == 0.0 || n.is_nan())
+    }
+}
+
 /// What a card says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {

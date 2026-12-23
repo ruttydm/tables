@@ -158,8 +158,8 @@ pub const FUNCTIONS: &[Function] = functions! {
     "TAKE" "range, rows, [columns]" "The first rows, or last if negative";
     "TAN" "angle" "Tangent of an angle in radians";
     "TEXT" "number, format" "Formats a number as text";
-    "TEXTAFTER" "text, separator" "Text after a separator";
-    "TEXTBEFORE" "text, separator" "Text before a separator";
+    "TEXTAFTER" "text, separator, [which]" "Text after a separator, -1 for the last";
+    "TEXTBEFORE" "text, separator, [which]" "Text before a separator, -1 for the last";
     "TEXTJOIN" "separator, skip_empty, text, …" "Joins text with a separator";
     "TEXTSPLIT" "text, separator" "Splits text across cells";
     "TODAY" "" "Today’s date";
@@ -475,6 +475,8 @@ struct Criterion {
     op: Ordering3,
     want: Value,
     pattern: Option<Vec<char>>,
+    /// Whether text that reads as the number wanted will do: `"2025"` in a column of text.
+    loose: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -490,7 +492,10 @@ enum Ordering3 {
 impl Criterion {
     fn new(v: &Value) -> Self {
         let Value::Text(s) = v else {
-            return Self::equals(v);
+            return Self {
+                loose: true,
+                ..Self::equals(v)
+            };
         };
         let ops = [
             ("<>", Ordering3::Ne),
@@ -506,6 +511,7 @@ impl Criterion {
             .unwrap_or((Ordering3::Eq, s));
         Self {
             op,
+            loose: true,
             ..Self::equals(&super::value::parse_literal(rest).0)
         }
     }
@@ -519,6 +525,7 @@ impl Criterion {
             op: Ordering3::Eq,
             want: want.clone(),
             pattern,
+            loose: false,
         }
     }
 
@@ -529,6 +536,9 @@ impl Criterion {
             (None, Value::Empty) => {
                 matches!(&self.want, Value::Empty)
                     || matches!(&self.want, Value::Text(s) if s.is_empty())
+            }
+            (None, Value::Text(s)) if self.loose && matches!(self.want, Value::Num(_)) => {
+                same(&super::value::parse_literal(s).0, &self.want)
             }
             (None, _) => same(v, &self.want),
         };
@@ -1266,8 +1276,20 @@ fn one(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
         "EXACT" => Ok(Value::Bool(a.text(0)? == a.text(1)?)),
         "TEXTBEFORE" | "TEXTAFTER" => {
             let (s, sep) = (a.text(0)?, a.text(1)?);
-            let (before, after) = s.split_once(&sep).ok_or(ErrorKind::NA)?;
-            text(if name == "TEXTBEFORE" { before } else { after }.to_string())
+            // Which separator: 1 is the first, -1 the last.
+            let nth = if a.has(2) { a.int(2)? } else { 1 };
+            let skip = (nth.unsigned_abs() as usize).checked_sub(1).ok_or(BAD)?;
+            let at = if nth > 0 {
+                s.match_indices(&*sep).nth(skip)
+            } else {
+                s.rmatch_indices(&*sep).nth(skip)
+            };
+            let (at, _) = at.ok_or(ErrorKind::NA)?;
+            text(if name == "TEXTBEFORE" {
+                s[..at].to_string()
+            } else {
+                s[at + sep.len()..].to_string()
+            })
         }
         "VALUE" => {
             let v = a.val(0)?;

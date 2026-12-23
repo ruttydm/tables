@@ -102,7 +102,7 @@ impl Tall {
 }
 
 /// Text as lines that fit in a width, broken between words where there are any.
-fn lines(s: &str, room: f32, bold: bool, size: f32) -> Vec<String> {
+pub fn lines(s: &str, room: f32, bold: bool, size: f32) -> Vec<String> {
     let wide = |s: &str| sized_width(s, bold, size);
     let mut out = Vec::new();
     for part in s.lines() {

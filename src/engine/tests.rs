@@ -693,6 +693,8 @@ fn the_added_functions_match_known_results() {
         ("=SUM(SEQUENCE(4)*2)", "20"),
         ("=TEXTSPLIT(\"a-b\",\"-\")", "a"),
         ("=TEXTBEFORE(\"a-b\",\"-\")&TEXTAFTER(\"a-b\",\"-\")", "ab"),
+        ("=TEXTAFTER(\"/a/b/c\",\"/\",-1)", "c"),
+        ("=TEXTBEFORE(\"/a/b/c\",\"/\",3)", "/a/b"),
         ("=DATEDIF(DATE(2025,1,31),DATE(2026,3,1),\"M\")", "13"),
         ("=WORKDAY(DATE(2026,12,18),1)", "Dec 21, 2026"),
         ("=COUNTUNIQUE(name)", "3"),

@@ -176,7 +176,7 @@ invoices.csv
 1 file: 0 errors, 2 warnings.
 ```
 
-It also finds formula errors, missing rates, and converted columns that don't match the rate. It ends with status 1 when there are errors, so it fits in a commit hook or CI. `--strict` counts warnings too.
+It also finds formula errors, in cells, cards and charts, missing rates, and converted columns that don't match the rate. It ends with status 1 when there are errors, so it fits in a commit hook or CI. `--strict` counts warnings too.
 
 **Look at it.** `render` draws the table the way the app does, with the changes since your last commit marked:
 
@@ -307,6 +307,7 @@ A project can have a `.tables.toml` in its top folder, so everyone who works on 
 ```toml
 currency = "EUR"           # what totals are converted to
 rates = "data/rates.csv"   # exchange rates to use before the downloaded ones
+                           # or several: ["a.csv", "b.csv"], the first one that has a rate wins
 
 [[folder]]                 # a folder in the app's sidebar
 name = "New van"
