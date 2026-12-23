@@ -58,7 +58,7 @@ no rates yet, ask the person before running `tables fx update`, which downloads 
 ## Check your work
 
 ```bash
-tables check prices.csv                         # errors, odd values, conversions that don't add up
+tables check prices.csv                         # errors (cells, cards, charts), odd values, conversions
 tables diff prices.csv                          # cell by cell since the last commit
 tables render prices.csv --changes -o /tmp/prices.png
 ```
@@ -91,6 +91,9 @@ tables rule prices.csv --on value --when '< 0' --color red
   `B31`, which points elsewhere once a row is added.
 - Charts are `bars`, `columns`, `line`, `donut` or `scatter` (`--values across --values up`). A
   plain column name draws the rows in view.
+- `bars` keep the order you give and show the first ones that fit. Sort them, biggest first, with
+  `SORTBY` for the labels and `SORT` for the values.
+- A card's note may take two lines and the note under the title three. The rest is cut off.
 - A colour that means good or bad follows the number: `tables rule` for cells, `--signs value` for a
   card. Never paint a figure red by hand, for it stays red when the figure turns.
 - `tables card … --link other.csv` opens the file a figure comes from.

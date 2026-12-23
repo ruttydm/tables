@@ -268,6 +268,44 @@ fn check_finds_what_does_not_add_up() {
     assert_eq!(done, Ok(1), "{text}");
 }
 
+/// A sheet can be sound while what stands above it isn't.
+#[test]
+fn check_reads_cards_and_charts_too() {
+    let d = Dir::new("checktop");
+    d.put("q.csv", "year,left\n2030,5\n2031,7\n");
+    d.ok(&["card", "q.csv", "Best", "=MAX(left)"]);
+    assert_eq!(d.run(&["check", "q.csv"]).0, Ok(0));
+    d.ok(&["card", "q.csv", "Later", "=XLOOKUP(2040,year,left)"]);
+    d.ok(&[
+        "chart", "q.csv", "Left", "--kind", "bars", "--labels", "year", "--values", "=1/0",
+    ]);
+    let (done, text) = d.run(&["check", "q.csv"]);
+    assert_eq!(done, Ok(1), "{text}");
+    assert!(text.contains("card \"Later\" is #N/A"), "{text}");
+    assert!(text.contains("chart \"Left\" can’t be drawn"), "{text}");
+
+    // Years kept as text are still found by a year, and a chart of nothing is worth a word.
+    d.put("t.csv", "year,left\n2030,5\n2031,7\n");
+    d.ok(&["column", "t.csv", "year", "--format", "text"]);
+    let sums = |y: &str| format!("=SUMIFS(left,year,\"{y}\")");
+    d.ok(&["card", "t.csv", "In 2031", &sums("2031")]);
+    d.ok(&[
+        "chart",
+        "t.csv",
+        "Left",
+        "--kind",
+        "bars",
+        "--labels",
+        "year",
+        "--values",
+        &sums("2040"),
+    ]);
+    let j = d.json(&["calc", "t.csv", &sums("2031"), "--json"]);
+    assert_eq!(j["value"], 7.0, "{j}");
+    let (_, text) = d.run(&["check", "t.csv"]);
+    assert!(text.contains("chart \"Left\" holds only zeros"), "{text}");
+}
+
 #[test]
 fn diff_compares_rows_not_lines() {
     let d = Dir::new("diff");
@@ -307,6 +345,35 @@ fn every_command_has_help_and_unknown_ones_say_so() {
     assert!(d.fails(&["shwo"]).contains("tables help"));
     assert!(wants(&["shwo".into()]) && !wants(&["--behind".into()]) && !wants(&[]));
     assert!(!wants(&["prices.csv".into()]));
+}
+
+/// A column told to be euros shows euros, whatever its formula multiplied or looked up, and a
+/// heading such as `nw2031` in another file is found though it reads like a cell.
+#[test]
+fn a_money_columns_results_are_money() {
+    let d = Dir::new("money-results");
+    std::fs::write(d.0.join("far.csv"), "who,nw2031\na,1000\nb,2500\n").unwrap();
+    std::fs::write(d.0.join("d.csv"), "who,times\na,1.20\nb,2.00\n").unwrap();
+    for (name, formula) in [
+        ("worth", "=SUMIFS('far.csv'!nw2031,'far.csv'!who,[@who])"),
+        ("more", "=[@worth]*[@times]"),
+    ] {
+        d.ok(&[
+            "column",
+            "d.csv",
+            name,
+            "--formula",
+            formula,
+            "--format",
+            "currency",
+            "--currency",
+            "EUR",
+        ]);
+    }
+    let shown = d.ok(&["show", "d.csv"]);
+    for s in ["€1,000", "€2,500", "€1,200", "€5,000"] {
+        assert!(shown.contains(s), "{s} in\n{shown}");
+    }
 }
 
 #[test]

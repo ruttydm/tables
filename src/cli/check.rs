@@ -181,6 +181,7 @@ fn reply(f: &Finding) -> Json {
 fn look(s: &Source, tolerance: f64, out: &mut Findings) {
     headings(s, out);
     formulas(s, out);
+    figures(s, out);
     values(s, out);
     choices(s, out);
     links(s, out);
@@ -240,6 +241,28 @@ fn formulas(s: &Source, out: &mut Findings) {
             *p,
             format!("{} in {input}. {}", e.text(), e.explain()),
         );
+    }
+}
+
+/// Cards and charts that say what went wrong instead of a number.
+fn figures(s: &Source, out: &mut Findings) {
+    let (look, top) = (&s.sheet.look, &s.calc.top);
+    for (c, shown) in look.cards.iter().zip(&top.cards) {
+        for (part, f) in [("card", &shown.value), ("note on the card", &shown.note)] {
+            if let Value::Err(e) = &f.value {
+                let text = format!("The {part} {:?} is {}. {}", c.label, e.text(), e.explain());
+                out.add(Level::Error, "cards", None, text);
+            }
+        }
+    }
+    for (c, plot) in look.charts.iter().zip(&top.plots) {
+        if let Some(e) = &plot.error {
+            let text = format!("The chart {:?} can’t be drawn. {e}", c.title);
+            out.add(Level::Error, "charts", None, text);
+        } else if plot.is_empty() && s.data_rows().next().is_some() {
+            let text = format!("The chart {:?} holds only zeros and blanks.", c.title);
+            out.add(Level::Warning, "charts", None, text);
+        }
     }
 }
 

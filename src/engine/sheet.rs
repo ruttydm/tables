@@ -459,7 +459,20 @@ impl Sheet {
             {
                 c.format
             }
+            // `€5 * 1.20` is euros, however the 1.20 was dressed.
+            _ if matches!(value, Value::Money(..)) && inferred == Format::Number => Format::Auto,
             _ => inferred,
+        }
+    }
+
+    /// The currency a plain number is in, from a column that was told to hold it.
+    fn result_currency(&self, p: Pos) -> Option<Cur> {
+        self.file.filter(|(_, rows)| p.row > 0 && p.row < *rows)?;
+        let c = (self.columns.get(&p.col)).filter(|c| c.chosen && c.format == Format::Currency)?;
+        match c.money {
+            Money::None => None,
+            Money::Is(cur) => Some(cur),
+            Money::From(col) => self.currency_at(col, p.row),
         }
     }
 
@@ -1278,6 +1291,10 @@ impl Calc {
             }
             let (mut values, format) = all(input);
             let value = values.drain(..).next().unwrap_or(Value::Empty);
+            let format = match (&value, format) {
+                (Value::Money(..), Format::Number) => Format::Auto,
+                (_, f) => f,
+            };
             Figure { value, format }
         };
         top.cards = looks
@@ -1634,6 +1651,10 @@ impl Calc {
                 n,
                 style.currency.unwrap_or_else(|| locale::current().currency),
             ),
+            Value::Num(n) if style.format == Format::Auto => match sheet.result_currency(p) {
+                Some(cur) => Value::Money(n, cur),
+                None => Value::Num(n),
+            },
             v => v,
         };
         self.values.insert(p, Computed { value, format });
