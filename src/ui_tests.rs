@@ -204,6 +204,7 @@ fn escape_and_undo_give_back_what_was_there() {
     w.click_cell("A1");
     w.keys("two");
     w.press(Key::Escape, Mods::NONE);
+    assert!(w.rt.find("table-budget").is_some());
     assert_eq!(w.input("A1"), "one");
     w.keys("two\n");
     w.cmd('z');
@@ -270,6 +271,24 @@ fn dragging_the_fill_handle_continues_a_series() {
 }
 
 #[test]
+fn the_fill_handle_on_a_kept_header_row_drags_from_below_the_header() {
+    let mut w = Window::blank();
+    w.keys("Monday\n");
+    w.rt.update(|app, tx| {
+        app.command("header", tx);
+    });
+    w.frames(2);
+    w.click_cell("A1");
+    // The lower part of the dot, which hangs below the header over row 2.
+    let (x, y) = w.rt.find("fill-handle").unwrap();
+    w.drag((x, y + 4.0), w.at("A3"));
+    assert_eq!(
+        (w.shown("A2"), w.shown("A3")),
+        ("Tuesday".into(), "Wednesday".into())
+    );
+}
+
+#[test]
 fn a_column_drags_wider_and_undoes_in_one_step() {
     let mut w = Window::blank();
     let before = w.rt.state.sheet().width(0);
@@ -304,6 +323,41 @@ fn a_menu_command_and_a_colour_apply_to_the_whole_selection() {
             None
         )
     );
+}
+
+#[test]
+fn fills_come_in_shades_and_older_tailwind_fills_still_draw() {
+    let mut w = Window::blank();
+    w.keys("Sky\nSea\n");
+    w.click_cell("A1");
+    w.click("fill-color");
+    assert!(w.rt.find("tint-Sky 400").is_none());
+    w.click("tint-Deep Blue");
+    assert_eq!(w.rt.state.popover, None);
+    // The Light shade keeps the name tables saved before shades.
+    w.click_cell("A2");
+    w.click("fill-color");
+    // No fill heads the gray column, which gives up its deepest gray for it.
+    assert!(w.rt.find("tint-Deep Gray").is_none());
+    w.click("tint-Pale Gray");
+    assert_eq!(
+        w.rt.state.sheet().style(pos("A2")).fill.unwrap().name(),
+        "Pale Gray"
+    );
+    w.click("fill-color");
+    w.click("tint-No Fill");
+    assert_eq!(w.rt.state.sheet().style(pos("A2")).fill, None);
+    w.click("fill-color");
+    w.click("tint-Blue");
+
+    let saved = store::Saved::of(w.rt.state.doc()).json();
+    assert!(saved.contains(r#""fill":"deep blue""#), "{saved}");
+    assert!(saved.contains(r#""fill":"blue""#), "{saved}");
+    let older = saved.replace(r#""fill":"deep blue""#, r#""fill":"Sky 400""#);
+    let back = store::Saved::parse(&older).unwrap().sheet();
+    let fill = back.style(pos("A1")).fill.unwrap();
+    assert_eq!(fill.fixed(), Some(0x00BCFF));
+    assert_eq!(String::from(fill), "sky 400");
 }
 
 #[test]
@@ -487,6 +541,44 @@ fn renaming_updates_the_list_and_search_finds_it_by_its_cells() {
 }
 
 #[test]
+fn clicking_the_name_selects_it_and_a_second_click_places_the_caret() {
+    let mut w = Window::open();
+    assert_eq!(w.rt.state.doc().title, "Monthly Budget");
+    w.click("title");
+    w.keys("Trip");
+    assert_eq!(w.rt.state.title.text, "Trip");
+    // Inside the name already being edited, a click puts the caret among its letters.
+    w.click("title");
+    w.keys("s\n");
+    let title = &w.rt.state.doc().title;
+    assert_eq!(
+        (title.len(), title.replacen('s', "", 1).as_str()),
+        (5, "Trip")
+    );
+}
+
+#[test]
+fn a_long_name_gives_way_to_the_tools_in_the_narrowest_window() {
+    let mut w = Window::open();
+    w.click("title");
+    w.keys("Kryptea Program and the Twelve Week Strength Plan\n");
+    w.rt.set_viewport((720.0, 760.0), 2.0);
+    w.frames(3);
+    let rect = |key: &str| {
+        let els = w.rt.elements();
+        els.into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    };
+    let (name, format) = (rect("title"), rect("format"));
+    assert!(
+        name[0] + name[2] < format[0],
+        "{name:?} runs under {format:?}"
+    );
+}
+
+#[test]
 fn the_list_previews_what_formulas_in_the_first_column_show() {
     let mut w = Window::blank();
     w.keys("=C1\t\tBench press\n");
@@ -526,20 +618,100 @@ fn a_saved_table_opens_as_it_was() {
 }
 
 #[test]
-fn a_swipe_uncovers_delete_and_only_a_press_deletes() {
+fn a_long_swipe_deletes_and_undo_puts_the_table_back() {
     for phases in [true, false] {
         let mut w = Window::open();
-        let title = |w: &Window, id: &str| w.rt.state.docs.iter().any(|d| d.id == id);
-        // However far it goes, the swipe itself deletes nothing.
-        w.trackpad("row-of-trip", &[(-60.0, 2.0); 6], phases);
-        assert!(w.rt.state.swipe.is_open("trip") && title(&w, "trip"));
-        // Another row's swipe closes the first.
-        w.trackpad("row-of-books", &[(-30.0, 0.0); 4], phases);
-        assert!(w.rt.state.swipe.is_open("books") && !w.rt.state.swipe.is_open("trip"));
-        w.click("Delete-books");
-        assert!(!title(&w, "books") && title(&w, "trip"));
+        let ids =
+            |w: &Window| -> Vec<String> { w.rt.state.docs.iter().map(|d| d.id.clone()).collect() };
+        let before = ids(&w);
+        // Past the buttons, but not far enough to delete, which Notes takes about 3/4 of the row.
+        w.trackpad("row-of-trip", &[(-40.0, 2.0); 4], phases);
+        assert!(w.rt.state.swipe.is_open("trip") && ids(&w) == before);
+        assert!(w.rt.take_haptics().is_empty());
+        // Further, and the open table goes, with the next one opening in its place. A trackpad
+        // taps once as the swipe gets far enough.
+        w.trackpad("row-of-budget", &[(-60.0, 0.0); 4], phases);
+        assert_eq!(w.rt.take_haptics().len(), 1);
+        assert_eq!(ids(&w), ["trip", "mortgage", "books"]);
+        assert_eq!(w.rt.state.doc().id, "trip");
+        assert!(!w.rt.state.swipe.is_open("trip"));
+        w.cmd('z');
+        assert_eq!(ids(&w), before);
         assert_eq!(w.rt.state.doc().title, "Monthly Budget");
+        // A press on an uncovered Delete still deletes too.
+        w.trackpad("row-of-books", &[(-30.0, 0.0); 4], phases);
+        w.click("Delete-books");
+        assert_eq!(ids(&w), ["budget", "trip", "mortgage"]);
     }
+}
+
+#[test]
+fn recently_deleted_keeps_tables_to_recover_or_delete_for_good() {
+    let mut w = Window::open();
+    for id in ["trip", "books"] {
+        w.trackpad(&format!("row-of-{id}"), &[(-30.0, 0.0); 4], true);
+        w.click(&format!("Delete-{id}"));
+    }
+    // An edit after deleting is what Undo takes back first.
+    w.click_cell("A1");
+    w.keys("x\n");
+    w.cmd('z');
+    assert!(w.rt.state.docs.iter().all(|d| d.id != "trip"));
+
+    w.click("recently-deleted");
+    let listed =
+        |w: &Window| -> Vec<String> { w.rt.state.listed().map(|d| d.id.clone()).collect() };
+    assert_eq!(listed(&w), ["books", "trip"]);
+    assert!(w.rt.find("table-budget").is_none());
+    // Here a long swipe only uncovers, since deleting is for good.
+    w.trackpad("row-of-trip", &[(-60.0, 0.0); 4], true);
+    assert!(w.rt.state.swipe.is_open("trip") && listed(&w).len() == 2);
+    w.click("Recover-trip");
+    assert_eq!(listed(&w), ["books"]);
+    w.press(Key::Escape, Mods::NONE);
+    assert!(w.rt.find("table-budget").is_some());
+    let ids: Vec<&str> = w.rt.state.docs.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["budget", "trip", "mortgage"]);
+
+    w.click("recently-deleted");
+    w.trackpad("row-of-books", &[(-30.0, 0.0); 4], true);
+    w.click("Delete-books");
+    if cfg!(target_os = "linux") {
+        w.click("menu-item-cancel");
+        assert_eq!(listed(&w), ["books"]);
+        // Asked from the row's own menu as well.
+        w.rt.update(|app, _| app.swipe.close());
+        w.frames(3);
+        w.click("table-books");
+        w.click("menu-item-purge");
+        assert_eq!(listed(&w), ["books"]);
+        w.click("menu-item-purge-now");
+    }
+    assert!(w.rt.state.deleted.is_empty() && !w.rt.state.showing_deleted);
+    assert!(w.rt.find("recently-deleted").is_none());
+    assert!(w.rt.state.prefs.get::<String>("table.books").is_none());
+}
+
+#[test]
+fn a_deleted_table_is_kept_for_thirty_days() {
+    let mut prefs = Prefs::memory();
+    let now = 100 * store::KEEP_MS;
+    let day = 86_400_000;
+    let mut deleted = Vec::new();
+    for (id, days) in [("old", 30), ("recent", 29)] {
+        let doc = Doc::new(id.into(), id.into(), 0, Default::default());
+        store::save(&mut prefs, &doc);
+        deleted.push(store::Deleted {
+            doc,
+            at: now - days * day,
+        });
+    }
+    store::save_deleted(&mut prefs, &deleted);
+    let kept = store::load_deleted(&mut prefs, now);
+    let kept: Vec<&str> = kept.iter().map(|d| d.doc.id.as_str()).collect();
+    assert_eq!(kept, ["recent"]);
+    assert!(prefs.get::<String>("table.old").is_none());
+    assert_eq!(store::load_deleted(&mut prefs, now).len(), 1);
 }
 
 #[test]
@@ -549,14 +721,14 @@ fn a_small_swipe_a_scroll_or_a_press_leaves_the_list_closed() {
     assert!(!w.rt.state.swipe.is_open("trip"));
     w.trackpad("row-of-trip", &[(-20.0, -40.0); 5], true);
     assert!(!w.rt.state.swipe.is_open("trip"));
-    w.trackpad("row-of-trip", &[(-40.0, 0.0); 4], true);
+    w.trackpad("row-of-trip", &[(-30.0, 0.0); 4], true);
     // Pressing the uncovered row covers it again without opening the table.
     w.click("table-trip");
     assert!(!w.rt.state.swipe.is_open("trip"));
     assert_eq!(w.rt.state.doc().title, "Monthly Budget");
     // Swiping back closes it too.
-    w.trackpad("row-of-trip", &[(-40.0, 0.0); 4], true);
-    w.trackpad("row-of-trip", &[(40.0, 0.0); 4], true);
+    w.trackpad("row-of-trip", &[(-30.0, 0.0); 4], true);
+    w.trackpad("row-of-trip", &[(30.0, 0.0); 4], true);
     assert!(!w.rt.state.swipe.is_open("trip"));
 }
 
@@ -614,7 +786,7 @@ mod agent {
         assert_eq!(w.shown("C3"), "#DIV/0!");
         w.agent(
             "format_cells",
-            json!({"table": id, "range": "B2:C2", "fill": "Green", "bold": true}),
+            json!({"table": id, "range": "B2:C2, D4", "fill": "Green", "bold": true}),
         )
         .unwrap();
         w.agent(
@@ -625,10 +797,11 @@ mod agent {
         let style = |w: &Window, name| w.rt.state.sheet().style(pos(name));
         assert_eq!((style(&w, "B2").fill, style(&w, "B2").bold), (None, true));
         assert!(style(&w, "C2").fill.is_some());
+        assert!(style(&w, "D4").bold && !style(&w, "C3").bold);
 
         w.cmd('z');
         w.cmd('z');
-        assert!(!style(&w, "B2").bold);
+        assert!(!style(&w, "B2").bold && !style(&w, "D4").bold);
         w.cmd('z');
         assert_eq!(w.input("B2"), "");
         // A later save keeps the new name, which the title field must not put back.
@@ -690,6 +863,16 @@ mod agent {
                 "format_cells",
                 json!({"table": id, "range": "A2:ZZ500000", "bold": true}),
                 "too many",
+            ),
+            (
+                "format_cells",
+                json!({"table": id, "range": "A1:J1000, A2001:J3000, A4001:J5000", "bold": true}),
+                "too many",
+            ),
+            (
+                "format_cells",
+                json!({"table": id, "range": "A1, A3:", "bold": true}),
+                "\"A3:\" isn’t a range",
             ),
             (
                 "format_cells",
@@ -1043,6 +1226,28 @@ date,client,currency,amount,paid
                 .contains("folder")
         );
         assert!(d.w.rt.state.docs.iter().any(|d| d.title == "more.csv"));
+    }
+
+    #[test]
+    fn a_closed_file_is_not_a_deleted_table_and_a_deleted_one_keeps_its_folder() {
+        let mut d = Desk::on("closing", BOOKS);
+        let file = d.w.rt.state.doc().id.clone();
+        let own = (d.w.rt.state.docs.iter().find(|d| !d.is_file())).map(|d| d.id.clone());
+        let own = own.unwrap();
+        let (a, b, c) = (own.clone(), own.clone(), own.clone());
+        d.w.rt.update(move |app, tx| {
+            app.delete_doc(&file, tx);
+            app.new_folder(&a, tx);
+            app.named_folder(true);
+        });
+        assert!(d.w.rt.state.deleted.is_empty());
+        assert!(d.file.exists());
+        let name = d.w.rt.state.folders.of(&own).unwrap().name.clone();
+        d.w.rt.update(move |app, tx| app.delete_doc(&b, tx));
+        assert_eq!(d.w.rt.state.deleted.len(), 1);
+        assert!(d.w.rt.state.folders.of(&own).is_none());
+        d.w.rt.update(move |app, tx| app.restore(&c, tx));
+        assert_eq!(d.w.rt.state.folders.of(&own).unwrap().name, name);
     }
 
     #[test]

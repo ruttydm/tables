@@ -868,6 +868,7 @@ mod tests {
         b.sync();
         a.sync();
         assert_eq!(a.cell("trip"), "wanted");
+        assert!(a.app.deleted.is_empty());
 
         a.set("books", "wanted");
         b.delete("books");

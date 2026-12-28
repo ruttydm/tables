@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rune::{
     Align, Color, Cx, El, Icon, Key, LocalTime, PayloadHover, PointerPress, PopupItem, PopupMenu,
-    ScrollSpec, Side, Spring, Tx, col, el, icon, row, text, text_input,
+    ScrollSpec, Shadow, Side, Spring, Tx, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 
@@ -17,7 +17,7 @@ use crate::engine::locale::Dates;
 use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, locale, value};
 use crate::folders::{Dragged, Group, NAME};
 use crate::grid;
-use crate::store::Doc;
+use crate::store::{self, Doc};
 use crate::swipe;
 use crate::theme::{PACE, Theme, font, icons, theme};
 
@@ -132,7 +132,12 @@ fn button(t: &Theme, key: &str, label: &str) -> El {
 fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, on: bool) -> El {
     let b =
         button(t, key, label).child(icon(glyph, 18.0).color(if on { t.accent } else { t.muted }));
-    if on { b.fill(t.accent.alpha(0.13)) } else { b }
+    if on { b.fill(on_fill(t)) } else { b }
+}
+
+/// The fill of a button that is on, in the toolbar and the sidebar's footer.
+fn on_fill(t: &Theme) -> Color {
+    t.accent.alpha(0.13)
 }
 
 fn command(id: &'static str) -> impl Fn(&mut App, &mut Tx) {
@@ -221,7 +226,13 @@ fn sidebar(app: &App, t: &Theme, kit: &Kit, hair: f32, lights: f32) -> El {
     }
 
     let today = today();
-    let rows: Vec<El> = if query.trim().is_empty() {
+    let rows: Vec<El> = if app.showing_deleted {
+        let now = now_ms();
+        (app.deleted.iter())
+            .filter(|g| app.listed().any(|d| d.id == g.doc.id))
+            .map(|g| deleted_entry(app, t, &g.doc, store::KEEP_MS - (now - g.at)))
+            .collect()
+    } else if query.trim().is_empty() {
         let mut rows: Vec<El> = (app.folders.all.iter())
             .map(|g| folder(app, t, g, today))
             .collect();
@@ -265,18 +276,46 @@ fn sidebar(app: &App, t: &Theme, kit: &Kit, hair: f32, lights: f32) -> El {
         list.children(rows)
     };
 
+    let mut bottom = row().mx(LIST_PAD).gap(4.0).items_center();
     #[cfg(not(target_arch = "wasm32"))]
-    let footer = [
-        #[cfg(unix)]
-        agents_button(app, t),
-        #[cfg(not(unix))]
-        None,
-        Some(storage(app, t)),
-    ]
-    .into_iter()
-    .flatten();
+    {
+        bottom = bottom.child(storage(app, t).grow(1.0).min_w(0.0));
+    }
     #[cfg(target_arch = "wasm32")]
-    let footer: [El; 0] = [];
+    {
+        bottom = bottom.child(el().grow(1.0));
+    }
+    if !app.deleted.is_empty() {
+        let on = app.showing_deleted;
+        let count = app.deleted.len().to_string();
+        // Tinted like the toolbar's buttons that are on.
+        let ink = if on { t.accent } else { t.muted };
+        let mut deleted = footer_button(
+            t,
+            "recently-deleted",
+            "Recently Deleted",
+            &icons::TRASH,
+            count,
+            ink,
+        )
+        .help("Recently Deleted")
+        .on_press(command("deleted"));
+        if on {
+            deleted = deleted.checked(true).fill(on_fill(t));
+        }
+        bottom = bottom.child(deleted);
+    }
+    #[cfg(unix)]
+    let footer = [agents_button(app, t).map(|b| b.mx(LIST_PAD)), Some(bottom)];
+    #[cfg(not(unix))]
+    let footer = [Some(bottom)];
+    // Spaced so one button's hover never touches the next, and clear of the window's round corner.
+    let footer = col()
+        .w_full()
+        .pt(4.0)
+        .pb(10.0)
+        .gap(4.0)
+        .children(footer.into_iter().flatten());
     row()
         .key("sidebar")
         .w(SIDEBAR_W)
@@ -289,28 +328,34 @@ fn sidebar(app: &App, t: &Theme, kit: &Kit, hair: f32, lights: f32) -> El {
                 .h_full()
                 .child(top)
                 .child(search)
+                .children(app.showing_deleted.then(|| deleted_head(t)))
                 .child(list.scroll_bar(kit))
-                .children(footer),
+                .child(footer),
         )
         .child(el().w(hair).h_full().fill(t.edge))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn footer_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, shown: String) -> El {
+fn footer_button(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    shown: String,
+    ink: Color,
+) -> El {
     row()
         .key(key.to_string())
         .role("button")
         .label(label.to_string())
         .focusable(true)
-        .mx(LIST_PAD)
-        .h(28.0)
-        .px(8.0)
-        .gap(7.0)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
         .items_center()
-        .radius(t.r(6.0))
+        .radius(t.r(8.0))
         .hover(t.hover)
-        .child(icon(glyph, 15.0).color(t.muted))
-        .child(text(shown).font(font(12.0, 400.0)).color(t.muted))
+        .child(icon(glyph, 15.0).color(ink))
+        .child(text(shown).font(font(12.0, 400.0)).color(ink))
 }
 
 /// Offers to connect the apps with agents found on this Mac. Without one there is nothing to offer.
@@ -327,7 +372,8 @@ fn agents_button(app: &App, t: &Theme) -> Option<El> {
         format!("{} connected", on.join(" and "))
     };
     (!agents.is_empty()).then(|| {
-        footer_button(t, "agents", &shown, &icons::SPARK, shown.clone()).on_press(command("agents"))
+        footer_button(t, "agents", &shown, &icons::SPARK, shown.clone(), t.muted)
+            .on_press(command("agents"))
     })
 }
 
@@ -340,7 +386,7 @@ fn storage(app: &App, t: &Theme) -> El {
     } else {
         &icons::LAPTOP
     };
-    let mut line = footer_button(t, "storage", "Where tables are kept", glyph, place).mb(8.0);
+    let mut line = footer_button(t, "storage", "Where tables are kept", glyph, place, t.muted);
     if let Some(trouble) = &app.link.trouble {
         line = line.help(trouble.clone()).child(
             text(trouble.clone())
@@ -358,6 +404,11 @@ fn storage(app: &App, t: &Theme) -> El {
             }
         });
     })
+}
+
+/// The fill of the open table's row in the list.
+fn selected_fill(t: &Theme) -> Color {
+    t.accent.alpha(if t.dark { 0.28 } else { 0.18 })
 }
 
 /// Lets a table that is dragged here into a folder, or out of the one it's in.
@@ -626,7 +677,7 @@ fn entry(app: &App, t: &Theme, d: &Doc, inside: bool, today: f64) -> El {
     let e = if let Some(d) = t.desktop.filter(|_| open) {
         e.fill(d.chosen().color())
     } else if open {
-        e.fill(t.accent.alpha(if t.dark { 0.28 } else { 0.18 }))
+        e.fill(selected_fill(t))
     } else {
         e.hover(t.hover)
     };
@@ -636,51 +687,228 @@ fn entry(app: &App, t: &Theme, d: &Doc, inside: bool, today: f64) -> El {
     swipeable(app, t, d, e)
 }
 
-/// A row in the list with the buttons a swipe to the left brings in from its right edge.
+/// What can be done to a deleted table, from its menu or its swipe.
+fn deleted_menu() -> PopupMenu {
+    PopupMenu::new()
+        .item(PopupItem::new("recover", "Recover"))
+        .separator()
+        .item(PopupItem::new("purge", "Delete Permanently").destructive(true))
+}
+
+fn deleted_pick(s: &mut App, id: &str, picked: Option<&str>, tx: &mut Tx) {
+    match picked {
+        Some("recover") => s.restore(id, tx),
+        Some("purge") => purge_asking(s, id, tx),
+        _ => {}
+    }
+}
+
+/// Deletes a deleted table for good once the person says so, as Notes asks. A Linux desktop may
+/// have nothing to show an alert with, so there the window asks, in a menu.
+#[cfg(target_os = "linux")]
+fn purge_asking(_: &mut App, id: &str, tx: &mut Tx) {
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("purge-now", "Delete Now, It Can’t Be Undone").destructive(true))
+        .separator()
+        .item(PopupItem::new("cancel", "Cancel"));
+    let id = id.to_string();
+    tx.popup_menu(
+        menu,
+        format!("table-{id}"),
+        move |s: &mut App, picked, tx| {
+            if picked == Some("purge-now") {
+                s.purge(&id, tx);
+            }
+        },
+    );
+}
+
+/// Deletes a deleted table for good once the person says so, as Notes asks. Where there is no
+/// native alert to ask with, as in tests and browsers, it deletes straight away.
+#[cfg(not(target_os = "linux"))]
+fn purge_asking(s: &mut App, id: &str, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let answer =
+            rune::MessageDialog::new("Are you sure you want to delete the table permanently?")
+                .detail("You cannot undo this action.")
+                .button(rune::MessageButton::default_action("Delete"))
+                .button(rune::MessageButton::cancel("Cancel"))
+                .try_show();
+        if answer.is_supported() && answer.clicked() != Some(0) {
+            return;
+        }
+    }
+    s.purge(id, tx);
+}
+
+/// Above the deleted tables: what they are, and how long they're kept.
+fn deleted_head(t: &Theme) -> El {
+    col()
+        .w_full()
+        .px(2.0 * LIST_PAD)
+        .pt(2.0)
+        .pb(8.0)
+        .gap(2.0)
+        .child(
+            text("Recently Deleted")
+                .font(font(15.0, 600.0))
+                .color(t.text),
+        )
+        .child(
+            text("Deleted for good after 30 days.")
+                .font(font(12.0, 400.0))
+                .color(t.muted)
+                .wrap(),
+        )
+}
+
+/// A deleted table in the list, with how long it has left.
+fn deleted_entry(app: &App, t: &Theme, d: &Doc, left_ms: i64) -> El {
+    let title = if d.title.is_empty() {
+        "Untitled"
+    } else {
+        d.title.as_str()
+    };
+    let days = (left_ms.max(0) + 86_399_999) / 86_400_000;
+    let left = if days == 1 {
+        "1 day left".into()
+    } else {
+        format!("{days} days left")
+    };
+    let preview = preview(app, d, false);
+    let (id, menu_id, key) = (d.id.clone(), d.id.clone(), format!("table-{}", d.id));
+    let e = col()
+        .key(key.clone())
+        .role("button")
+        .label(format!("{title}, {left}, {preview}"))
+        .focusable(true)
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(2.0)
+        .radius(t.r(8.0))
+        .hover(t.hover)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if s.swipe.is_open(&id) {
+                s.swipe.close();
+                return;
+            }
+            let id = id.clone();
+            tx.popup_menu(
+                deleted_menu(),
+                key.clone(),
+                move |s: &mut App, picked, tx| {
+                    deleted_pick(s, &id, picked, tx);
+                },
+            );
+        })
+        .on_secondary_press(move |_: &mut App, at: PointerPress, tx: &mut Tx| {
+            let id = menu_id.clone();
+            tx.popup_menu(deleted_menu(), at, move |s: &mut App, picked, tx| {
+                deleted_pick(s, &id, picked, tx);
+            });
+        })
+        .child(text(title).font(font(13.0, 600.0)).color(t.text).truncate())
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(text(left).font(font(12.0, 400.0)).color(t.text))
+                .child(
+                    text(preview)
+                        .font(font(12.0, 400.0))
+                        .color(t.muted)
+                        .truncate()
+                        .grow(1.0),
+                ),
+        );
+    swipeable(app, t, d, e)
+}
+
+/// A row in the list with buttons waiting at its right edge, which a swipe to the left uncovers
+/// in place, as in Notes. Past them Delete stretches, and in the list of tables a long swipe
+/// deletes: the other button dims and the trash slides to Delete's left end to say so.
 fn swipeable(app: &App, t: &Theme, d: &Doc, row_el: El) -> El {
+    let deleted = app.showing_deleted;
     let x = app.swipe.offset(&d.id);
     let shown = app.swipe.is_open(&d.id);
+    let armed = app.swipe.is_armed(&d.id);
+    let uncovered = (-x).max(0.0);
+    let delete_w = (uncovered - swipe::BUTTON_W).max(swipe::BUTTON_W);
+    // Delete sits against the right edge, and the other button left of it.
     let button = |name: &str, glyph, face: u32, act: fn(&mut App, &str, &mut Tx)| {
         let id = d.id.clone();
-        let face = el()
+        let (w, from) = match name {
+            "Delete" | "Close" => (delete_w, 0.0),
+            _ => (swipe::BUTTON_W, swipe::BUTTON_W),
+        };
+        // A circle grows and fades in as the row slides off its place.
+        let grown = ((uncovered - from - 8.0) / (swipe::BUTTON_W - 16.0)).clamp(0.0, 1.0);
+        let pill = w - swipe::BUTTON_W + swipe::CIRCLE;
+        let mut face = row()
             .key(format!("{name}-{id}"))
             .role("button")
             .label(name.to_string())
             .help(name.to_string())
-            .w(swipe::CIRCLE)
+            .w(pill)
             .h(swipe::CIRCLE)
-            .center()
+            .items_center()
             .radius(t.r(swipe::CIRCLE / 2.0))
             .fill(Color::srgb(face))
             .press(Color::srgba(0x0000_0026))
+            .scale(grown)
+            .opacity(grown)
             .child(icon(glyph, 16.0).color(Color::srgb(0xFF_FFFF)))
             .on_press(move |s: &mut App, tx: &mut Tx| act(s, &id, tx));
-        row().w(swipe::BUTTON_W).h_full().center().child(face)
-    };
-    let mut buttons = row()
-        .absolute(ENTRY_W, 0.0)
-        .w(swipe::BUTTON_W * swipe::BUTTONS as f32)
-        .h_full()
-        .offset(x, 0.0)
-        .child(button(
-            "Duplicate",
-            &icons::COPY,
-            0x8E_8E93,
-            App::duplicate_doc,
-        ))
-        .child(if d.is_file() {
-            button("Close", &icons::CLOSE, 0xFF_9500, App::delete_doc)
+        // The glyph sits where it would in a circle at the pill's left end once armed.
+        face = face.pl(if armed && from == 0.0 {
+            (swipe::CIRCLE - 16.0) / 2.0
         } else {
-            button("Delete", &icons::TRASH, 0xFF_3B30, App::delete_doc)
+            (pill - 16.0) / 2.0
         });
+        if armed && from > 0.0 {
+            face = face.opacity(grown * 0.5);
+        }
+        row().w(w).h_full().center().child(face)
+    };
+    let (first, last) = if deleted {
+        (
+            button("Recover", &icons::RECOVER, 0x00_7AFF, App::restore),
+            button("Delete", &icons::TRASH, 0xFF_3B30, purge_asking),
+        )
+    } else {
+        (
+            button("Duplicate", &icons::COPY, 0x8E_8E93, App::duplicate_doc),
+            if d.is_file() {
+                button("Close", &icons::CLOSE, 0xFF_9500, App::delete_doc)
+            } else {
+                button("Delete", &icons::TRASH, 0xFF_3B30, App::delete_doc)
+            },
+        )
+    };
+    // The buttons keep their places against the right edge, cut to what the row has uncovered.
+    let tray_w = swipe::BUTTON_W + delete_w;
+    let tray = row()
+        .absolute(uncovered - tray_w, 0.0)
+        .w(tray_w)
+        .h_full()
+        .child(first)
+        .child(last);
+    let mut buttons = el()
+        .absolute(ENTRY_W - uncovered, 0.0)
+        .w(uncovered)
+        .h_full()
+        .clip_soft(0.0)
+        .child(tray);
     if !shown {
         buttons = buttons.a11y_hidden();
     }
-    let (id, w) = (d.id.clone(), ENTRY_W);
+    let id = d.id.clone();
     el().key(format!("row-of-{}", d.id))
         .w_full()
         .clip_soft(0.0)
-        .on_wheel(move |s: &mut App, ev, tx| s.swipe.wheel(&id, w, ev, tx))
+        .on_wheel(move |s: &mut App, ev, tx| s.swipe_wheel(&id, !deleted, ev, tx))
         .child(row_el.offset(x, 0.0))
         .child(buttons)
 }
@@ -788,51 +1016,110 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
                 .on_press(command("sidebar")),
         );
     }
-    left = left.child(if app.doc().is_file() {
+    if app.doc().is_file() {
         // A file's name is its own.
-        row()
-            .h(28.0)
-            .px(6.0)
-            .gap(8.0)
-            .items_center()
-            .min_w(0.0)
-            .child(icon(&icons::TABLE, 16.0).color(t.accent))
-            .child(
-                text(app.doc().title.clone())
-                    .key("title")
-                    .label("File")
-                    .font(font(15.0, 600.0))
-                    .color(t.text)
-                    .truncate()
-                    .min_w(0.0),
-            )
+        left = left.child(
+            row()
+                .h(28.0)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .min_w(0.0)
+                .child(icon(&icons::TABLE, 16.0).color(t.accent))
+                .child(
+                    text(app.doc().title.clone())
+                        .key("title")
+                        .label("File")
+                        .font(font(15.0, 600.0))
+                        .color(t.text)
+                        .truncate()
+                        .min_w(0.0),
+                ),
+        );
     } else {
-        text_input(&app.title, font(15.0, 600.0))
-            .key("title")
-            .label("Table name")
-            .placeholder("Untitled", t.faint)
-            .single_line()
-            .color(t.text)
-            .caret(t.accent, t.accent.alpha(0.25))
-            .align_y(Align::Center)
-            .no_focus_ring()
-            .h(28.0)
-            .px(6.0)
-            .radius(t.r(6.0))
-            .hover(t.hover)
-            .grow(1.0)
-            .max_w(320.0)
-            .on_edit(|s: &mut App| &mut s.title)
-            .on_submit(|s: &mut App, tx| {
-                s.rename(tx);
-                tx.blur();
-            })
-            .on_focus_change(|s: &mut App, on, tx| {
-                if !on {
-                    s.rename(tx);
-                }
-            })
-    });
+        // The title hugs the name, as Contacts does, so the empty toolbar beside it drags the window.
+        // A field fit to its text leaves no room for the caret after the last letter and scrolls
+        // the name aside to make some, so a hidden copy of the name, or of the placeholder when
+        // it's empty, one caret wider, sets the width instead.
+        let shown_title = if app.title.text.is_empty() {
+            "Untitled"
+        } else {
+            app.title.text.as_str()
+        };
+        let title_width = text(shown_title)
+            .font(font(15.0, 600.0))
+            .truncate()
+            .color(Color::TRANSPARENT)
+            .pl(6.0)
+            .pr(6.0 + 2.0)
+            .h(0.0)
+            .a11y_hidden();
+        // When the tools need the room, the name gives way to them, as a Mac window's title does:
+        // out of editing, a copy cut short with "…" covers the field, whose own text can only clip.
+        let editing = app.title.focused;
+        let ink = |c: Color| if editing { c } else { Color::TRANSPARENT };
+        let cut_title = (!editing).then(|| {
+            text(shown_title)
+                .font(font(15.0, 600.0))
+                .truncate()
+                .color(if app.title.text.is_empty() {
+                    t.faint
+                } else {
+                    t.text
+                })
+                .align_y(Align::Center)
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h(28.0)
+                .px(6.0)
+                .inert()
+                .a11y_hidden()
+        });
+        left = left.child(
+            col()
+                .shrink()
+                .min_w(0.0)
+                .max_w(320.0)
+                .child(title_width)
+                .child(
+                    text_input(&app.title, font(15.0, 600.0))
+                        .key("title")
+                        .label("Table name")
+                        .placeholder("Untitled", ink(t.faint))
+                        .single_line()
+                        .color(ink(t.text))
+                        .caret(t.accent, t.accent.alpha(0.25))
+                        .align_y(Align::Center)
+                        .no_focus_ring()
+                        .h(28.0)
+                        .px(6.0)
+                        .radius(t.r(6.0))
+                        .hover(t.hover)
+                        .w_full()
+                        // The click that starts a rename selects the whole name, as in Finder and Pages, so
+                        // typing replaces it; once editing, clicks place the caret.
+                        .select_all_on_focus(true)
+                        .on_input_press(|s: &mut App, _, tx| {
+                            if s.title.focused {
+                                return false;
+                            }
+                            tx.focus("title", false);
+                            true
+                        })
+                        .on_edit(|s: &mut App| &mut s.title)
+                        .on_submit(|s: &mut App, tx| {
+                            s.rename(tx);
+                            tx.blur();
+                        })
+                        .on_focus_change(|s: &mut App, on, tx| {
+                            if !on {
+                                s.rename(tx);
+                            }
+                        }),
+                )
+                .children(cut_title),
+        );
+    }
 
     let format_name = match app.shown_format() {
         Format::Auto => "Automatic",
@@ -868,7 +1155,9 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
                     .child(icon(glyph, 15.0).color(t.muted))
                     .child(el().size(14.0, 3.0).radius(t.r(1.5)).fill(tint)),
             )
-            .on_press(move |s: &mut App| s.popover = (s.popover != Some(p)).then_some(p))
+            .on_press(move |s: &mut App| {
+                s.popover = (s.popover != Some(p)).then_some(p);
+            })
     };
     let gap = || el().w(10.0);
     row()
@@ -878,6 +1167,7 @@ fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
         .w_full()
         .h(BAR_H)
         .items_center()
+        .gap(12.0)
         .pl(if lights > 0.0 { lights + 8.0 } else { 12.0 })
         .pr(12.0)
         .window_drag()
@@ -1486,57 +1776,114 @@ fn agents(app: &App, t: &Theme, hair: f32) -> El {
         .child(list)
 }
 
-fn palette(app: &App, t: &Theme, p: Popover) -> El {
-    let fill = p == Popover::Fill;
-    let now = if fill {
-        app.style().fill
+/// The active cell's colour of the kind a popover changes.
+fn chosen(app: &App, p: Popover) -> Option<Tint> {
+    let style = app.style();
+    if p == Popover::Fill {
+        style.fill
     } else {
-        app.style().color
-    };
+        style.color
+    }
+}
+
+fn palette(app: &App, t: &Theme, p: Popover) -> El {
+    let panel = panel(t)
+        .key("palette")
+        .on_escape(|s: &mut App, _| s.popover = None);
+    if p == Popover::Fill {
+        return panel
+            .label("Fill Color")
+            .anchored("fill-color", Side::Bottom, Align::Center, 8.0)
+            .instant_changes()
+            .child(fills(app, t));
+    }
+    // One row: the default text colour first, then each colour, all as solid dots.
+    let now = chosen(app, p);
     let dot = |tint: Option<Tint>| {
-        let (name, face, ink) = match tint {
-            None => (if fill { "No Fill" } else { "Default" }, t.bg, t.text),
-            Some(c) => (c.name(), if fill { t.fill(c) } else { t.bg }, t.ink(c)),
-        };
-        let mark = match (now == tint, fill) {
-            (true, true) => icon(&icons::CHECK, 14.0).color(ink),
-            (false, true) if tint.is_none() => icon(&icons::CLOSE, 14.0).color(t.faint),
-            (_, true) => el(),
-            (_, false) => text("A").font(font(14.0, 600.0)).color(ink),
-        };
-        let ring = if now == tint {
-            t.accent
-        } else {
-            ink.alpha(0.18)
-        };
-        el().key(format!("tint-{name}"))
+        let (name, ink) = tint.map_or(("Default".into(), t.text), |c| (c.name(), t.ink(c)));
+        let e = el()
+            .key(format!("tint-{name}"))
             .role("button")
             .label(name)
-            .help(name)
             .checked(now == tint)
             .focusable(true)
-            .size(28.0, 28.0)
+            .size(SWATCH, SWATCH)
             .center()
-            .radius(t.r(14.0))
-            .fill(face)
-            .border(if now == tint { 2.0 } else { 1.0 }, ring)
+            .radius(t.r(SWATCH / 2.0))
+            .fill(ink)
             .press_scale(0.92)
-            .child(mark)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.tint(fill, tint, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.tint(false, tint, tx));
+        // Text colours are dark in light mode and light in dark, so the background stands out.
+        if now == tint {
+            chosen_ring(e, t, t.bg)
+        } else {
+            e.child(el())
+        }
     };
     let all: Vec<Option<Tint>> = std::iter::once(None).chain(Tint::ALL.map(Some)).collect();
-    let rows = all
-        .chunks(5)
-        .map(|r| row().gap(8.0).children(r.iter().map(|c| dot(*c))));
-    panel(t)
-        .key("palette")
-        .label(if fill { "Fill Color" } else { "Text Color" })
-        .anchored(
-            if fill { "fill-color" } else { "text-color" },
-            Side::Bottom,
-            Align::Center,
-            8.0,
+    panel
+        .label("Text Color")
+        .anchored("text-color", Side::Bottom, Align::Center, 8.0)
+        .child(
+            row()
+                .padding(12.0)
+                .gap(6.0)
+                .children(all.into_iter().map(dot)),
         )
-        .on_escape(|s: &mut App, _| s.popover = None)
-        .child(col().padding(12.0).gap(8.0).children(rows))
+}
+
+const SWATCH: f32 = 22.0;
+
+/// Marks the chosen swatch with a ring that stands off it on the panel, so it shows on any colour.
+fn chosen_ring(e: El, t: &Theme, check: Color) -> El {
+    e.box_shadow(Shadow {
+        spread: 4.0,
+        color: t.accent,
+        ..Shadow::default()
+    })
+    .box_shadow(Shadow {
+        spread: 2.0,
+        color: t.panel,
+        ..Shadow::default()
+    })
+    .child(icon(&icons::CHECK, 12.0).color(check))
+}
+
+/// Every fill: a column for each colour, pale to deep.
+fn fills(app: &App, t: &Theme) -> El {
+    let now = app.style().fill;
+    let dot = |tint: Option<Tint>| {
+        let on = now == tint;
+        let (name, face, edge) = match tint {
+            // An empty cell, drawn as one.
+            None => ("No Fill".to_string(), t.bg, t.text.alpha(0.18)),
+            Some(c) => (c.fill_name(), t.fill(c), t.ink(c).alpha(0.18)),
+        };
+        let e = el()
+            .key(format!(
+                "tint-{}",
+                tint.map_or("No Fill".into(), Tint::name)
+            ))
+            .role("button")
+            .label(name)
+            .checked(on)
+            .focusable(true)
+            .size(SWATCH, SWATCH)
+            .center()
+            .radius(SWATCH / 2.0)
+            .fill(face)
+            .border(1.0, edge)
+            .press_scale(0.92)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.tint(true, tint, tx));
+        if on {
+            chosen_ring(e, t, t.text)
+        } else {
+            e.child(el())
+        }
+    };
+    let all: Vec<Option<Tint>> = Tint::fills().collect();
+    let rows = all
+        .chunks(Tint::ALL.len())
+        .map(|r| row().gap(6.0).children(r.iter().map(|c| dot(*c))));
+    col().padding(12.0).gap(6.0).children(rows)
 }

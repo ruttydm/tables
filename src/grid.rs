@@ -4,8 +4,8 @@
 //! and the selection one box, however large the sheet.
 
 use rune::{
-    Align, Color, Cursor, Drag, El, Key, Phase, PointerPress, Spring, Tx, col, el, icon, row, text,
-    text_input,
+    Align, Color, Cursor, Drag, El, Key, Phase, PointerPress, Shape, Spring, Tx, canvas, col, el,
+    icon, row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar};
 
@@ -472,12 +472,20 @@ pub fn reveal(app: &mut App, p: Pos, tx: &mut Tx) {
             at
         }
     };
+    // Room past the cell for the fill handle, which hangs 6pt over its corner. The last row and
+    // column have no handle, and nothing to scroll past.
+    let hang = |at: u32, n: u32| if at + 1 < n { 6.0 } else { 0.0 };
     let (still, still_w) = frozen(app);
     let x0 = col_x(sheet, p.col) - still_w;
     let x = if p.col < still {
         sx
     } else {
-        nudge(sx, x0, x0 + sheet.width(p.col), w - GUTTER - still_w)
+        nudge(
+            sx,
+            x0,
+            x0 + sheet.width(p.col) + hang(p.col, sheet.cols()),
+            w - GUTTER - still_w,
+        )
     };
     let y = if p.row < first_row(sheet) {
         sy
@@ -486,7 +494,8 @@ pub fn reveal(app: &mut App, p: Pos, tx: &mut Tx) {
         let y0 = row_y(app, p.row);
         let room = h - above - strip_height(app);
         // The part above scrolls away first, so a step down moves everything by as much.
-        sy + nudge(now, y0, y0 + row_height(app, p.row), room) - now
+        let y1 = y0 + row_height(app, p.row) + hang(p.row, sheet.rows());
+        sy + nudge(now, y0, y1, room) - now
     };
     if [x, y] != [sx, sy] {
         app.scroll.set([x, y]);
@@ -813,21 +822,6 @@ fn layer(app: &App, t: &Theme, hair: f32, layer: Layer<'_>) -> Vec<El> {
                 .fill(t.solid(accent).0),
         );
     }
-    if !look.bare {
-        for row in (layer.rows.0..layer.rows.1).filter(|r| in_view(*r)) {
-            out.push(
-                el().absolute(x0, layer.y(row) + row_height(app, row) - hair)
-                    .size(x1 - x0, hair)
-                    .fill(t.line),
-            );
-        }
-        let mut x = x0;
-        for c in cols.0..cols.1 {
-            x += sheet.width(c);
-            out.push(el().absolute(x - hair, y0).size(hair, y1 - y0).fill(t.line));
-        }
-    }
-
     let editing = app.editing.as_ref().map(|e| e.pos);
     let (mut texts, mut lines) = (Vec::new(), Vec::new());
     let mut x = x0;
@@ -898,6 +892,25 @@ fn layer(app: &App, t: &Theme, hair: f32, layer: Layer<'_>) -> Vec<El> {
             }
         }
         x += w;
+    }
+    // Over the fills, so a filled cell keeps its lines. A fill reaches over the line before it,
+    // so between two fills the line darkens the one to the right or below.
+    if !look.bare {
+        for row in (layer.rows.0..layer.rows.1).filter(|r| in_view(*r)) {
+            out.push(
+                el().absolute(x0, layer.y(row) + row_height(app, row) - hair)
+                    .size(x1 - x0, hair)
+                    .fill(t.line),
+            );
+        }
+        let mut x = x0;
+        for c in cols.0..cols.1 {
+            // A hidden column has no line of its own: see-through ones would add up on one spot.
+            if sheet.width(c) > 0.0 {
+                x += sheet.width(c);
+                out.push(el().absolute(x - hair, y0).size(hair, y1 - y0).fill(t.line));
+            }
+        }
     }
     // Long text entered left of the view still runs into it.
     for row in (layer.rows.0..layer.rows.1).filter(|r| in_view(*r) && sheet.freeze == 0) {
@@ -992,6 +1005,20 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
     if wear.fill.is_some() {
         (style.fill, style.solid) = (wear.fill, wear.solid);
     }
+    let high = line_height(app, p.row);
+    if let Value::Spark(ns) = value {
+        let ink = match (style.color, style.fill) {
+            (Some(tint), _) => t.ink(tint),
+            (None, Some(_)) => t.text_on(style.fill),
+            (None, None) => t.accent,
+        };
+        return canvas(spark(ns, w, high, ink))
+            .key(p.to_string())
+            .label(shown)
+            .absolute(x, y)
+            .size(w, high)
+            .inert();
+    }
     let dress = sheet.look.columns.get(&p.col);
     if let Some(title) = dress.and_then(|k| k.title.as_ref()).filter(|_| heading) {
         shown.clone_from(title);
@@ -1010,7 +1037,6 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
     } else {
         width(&shown)
     };
-    let high = line_height(app, p.row);
     if app.is_link(p)
         && let Some(lead) = app.lead(p)
     {
@@ -1063,7 +1089,7 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
             }
             (_, Some(Show::Signs), Some(n)) if n < 0.0 => t.ink(Tint::Red),
             (_, Some(Show::Signs), Some(n)) if n > 0.0 => t.ink(Tint::Green),
-            _ => t.text,
+            _ => t.text_on(style.fill),
         },
     };
     if let (Some(k), Value::Text(s)) = (dress, value)
@@ -1172,6 +1198,23 @@ fn is_numeric(app: &App, col: u32) -> bool {
         .is_some_and(|v| v.number().is_some())
 }
 
+/// A line through `ns` across a cell `w` wide and `h` high, flat when there is only one.
+fn spark(ns: &[f64], w: f32, h: f32, ink: Color) -> Shape {
+    const MARGIN: f32 = 6.0;
+    let (left, right) = (PAD, (w - PAD).max(PAD));
+    let step = (right - left) / (ns.len().max(2) - 1) as f32;
+    let mut points: Vec<[f32; 2]> = (value::heights(ns).into_iter().enumerate())
+        .map(|(i, at)| {
+            let y = MARGIN + (h - 2.0 * MARGIN) * (1.0 - at as f32);
+            [left + step * i as f32, y]
+        })
+        .collect();
+    if let [[_, y]] = points[..] {
+        points.push([right, y]);
+    }
+    Shape::new().stroke(points, 1.5, ink)
+}
+
 /// A number too wide for its column, with fewer decimals until it fits, or `###`.
 fn squeeze(
     value: &Value,
@@ -1251,6 +1294,21 @@ fn marks(app: &App, t: &Theme, layer: Layer<'_>) -> Vec<El> {
         }
         return out;
     }
+    let handle = handle_corner(app).map(|p| (col_x(app.sheet(), p.col + 1), layer.y(p.row + 1)));
+    // A handle on the frozen header row hangs below it: `view` draws the top over the header's
+    // divider, and the body draws the rest, pinned under the header as the rows scroll.
+    let frozen = app.sheet().header && r.max.row == 0;
+    if frozen
+        && !layer.head
+        && (layer.cols.0..layer.cols.1).contains(&r.max.col)
+        && let Some(at) = handle
+    {
+        out.push(
+            fill_handle(t, at)
+                .key("fill-handle-below")
+                .sticky_top(strip_height(app) - 8.0),
+        );
+    }
     if !meets(layer, r) {
         return out;
     }
@@ -1285,25 +1343,11 @@ fn marks(app: &App, t: &Theme, layer: Layer<'_>) -> Vec<El> {
     if r.is_single() {
         out.extend(hint(app, t, layer, sel.active));
     }
-    let whole = r.max.row + 1 == app.sheet().rows() || r.max.col + 1 == app.sheet().cols();
-    if !whole && meets(layer, Rect::cell(r.max)) {
-        let (x, y) = (col_x(app.sheet(), r.max.col + 1), layer.y(r.max.row + 1));
-        // A small dot in a larger target.
-        out.push(
-            el().key("fill-handle")
-                .label("Fill handle")
-                .absolute(x - 8.0, y - 8.0)
-                .size(14.0, 14.0)
-                .center()
-                .cursor(Cursor::Crosshair)
-                .on_drag(fill_drag)
-                .child(
-                    el().size(8.0, 8.0)
-                        .radius(t.r(4.0))
-                        .fill(t.accent)
-                        .border(1.5, t.bg),
-                ),
-        );
+    if !frozen
+        && meets(layer, Rect::cell(r.max))
+        && let Some(at) = handle
+    {
+        out.push(fill_handle(t, at).key("fill-handle").label("Fill handle"));
     }
     out
 }
@@ -1354,6 +1398,29 @@ fn hint(app: &App, t: &Theme, layer: Layer<'_>, p: Pos) -> Option<El> {
     )
 }
 
+/// Where the fill handle goes: the selection's bottom-right cell, unless this is a picture, a cell is open or the
+/// selection reaches the last row or column.
+fn handle_corner(app: &App) -> Option<Pos> {
+    let r = app.sel().rect();
+    let whole = r.max.row + 1 == app.sheet().rows() || r.max.col + 1 == app.sheet().cols();
+    (!app.picture && app.editing.is_none() && !whole).then_some(r.max)
+}
+
+/// A small dot in a larger target, centred on the selection's bottom-right corner at `(x, y)`.
+fn fill_handle(t: &Theme, (x, y): (f32, f32)) -> El {
+    el().absolute(x - 8.0, y - 8.0)
+        .size(14.0, 14.0)
+        .center()
+        .cursor(Cursor::Crosshair)
+        .on_drag(fill_drag)
+        .child(
+            el().size(8.0, 8.0)
+                .radius(t.r(4.0))
+                .fill(t.accent)
+                .border(1.5, t.bg),
+        )
+}
+
 fn clamp(app: &App, r: Rect) -> Rect {
     let last = Pos::new(app.sheet().cols() - 1, app.sheet().rows() - 1);
     let cut = |p: Pos| Pos::new(p.col.min(last.col), p.row.min(last.row));
@@ -1367,7 +1434,9 @@ fn editor(app: &App, t: &Theme, layer: Layer<'_>, p: Pos, place: Place) -> El {
     let sheet = app.sheet();
     let style = sheet.style(p);
     let (x, y, w) = (col_x(sheet, p.col), layer.y(p.row), sheet.width(p.col));
-    let ink = style.color.map_or(t.text, |c| t.ink(c));
+    // Typing in the cell covers its fill.
+    let fill = style.fill.filter(|_| place == Place::Bar);
+    let ink = style.color.map_or(t.text_on(fill), |c| t.ink(c));
     if place == Place::Bar {
         let shown = text(app.input.text.clone())
             .font(cell_font(style.bold, style.italic, style.size))
@@ -1625,26 +1694,48 @@ pub fn view(app: &App, t: &Theme, kit: &Kit, hair: f32) -> El {
                 .child(pane)
                 .child(rule(GUTTER + still_w - hair, 0.0, 2.0 * hair, top, t.edge));
     }
+    corner = corner.child(rule(0.0, top - hair, GUTTER + still_w, hair, t.edge));
+
+    let mut head = el()
+        .key("head")
+        .size(GUTTER + width, top)
+        .fill(if sheet.header { t.bg } else { t.header })
+        .sticky_top(0.0)
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(GUTTER + width, HEAD_H)
+                .fill(t.header),
+        )
+        .child(strip)
+        .child(rule(0.0, top - hair, GUTTER + width, hair, t.edge));
+    // The top of a handle on the header row, over the divider. One on a column that stays goes on
+    // the corner, which covers the others.
+    if sheet.header
+        && let Some(p) = handle_corner(app).filter(|p| p.row == 0)
+    {
+        let x = GUTTER + col_x(sheet, p.col + 1);
+        let top_half = el()
+            .absolute(x - 8.0, top - 8.0)
+            .size(14.0, 8.0)
+            .clip_soft(0.0)
+            .child(
+                fill_handle(t, (8.0, 8.0))
+                    .key("fill-handle")
+                    .label("Fill handle"),
+            );
+        if p.col < still {
+            corner = corner.child(top_half);
+        } else {
+            head = head.child(top_half);
+        }
+    }
 
     let content = col()
         .key("sheet")
         .w((GUTTER + width).max(if above > 0.0 { app.viewport[2] } else { 0.0 }))
         .h(above + top + height)
         .children(top::view(app, t))
-        .child(
-            el().key("head")
-                .size(GUTTER + width, top)
-                .fill(if sheet.header { t.bg } else { t.header })
-                .sticky_top(0.0)
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .size(GUTTER + width, HEAD_H)
-                        .fill(t.header),
-                )
-                .child(strip)
-                .child(corner)
-                .child(rule(0.0, top - hair, GUTTER + width, hair, t.edge)),
-        )
+        .child(head.child(corner))
         .child(
             el().key("rows")
                 .size(GUTTER + width, height)

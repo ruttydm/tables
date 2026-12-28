@@ -264,3 +264,50 @@ pub fn save_ids(prefs: &mut Prefs, docs: &[Doc]) -> bool {
 pub fn remove(prefs: &mut Prefs, id: &str) -> bool {
     prefs.remove(&key(id)).is_ok()
 }
+
+/// A deleted table, kept for a while in case it's wanted back.
+pub struct Deleted {
+    pub doc: Doc,
+    /// When it was deleted, in milliseconds since 1970.
+    pub at: i64,
+}
+
+/// The deleted tables, which keep their saved copies under the same keys as the others.
+const DELETED: &str = "deleted";
+/// How long a deleted table is kept.
+pub const KEEP_MS: i64 = 30 * 86_400_000;
+
+/// The deleted tables, newest first. Ones kept their full time are deleted for good.
+pub fn load_deleted(prefs: &mut Prefs, now: i64) -> Vec<Deleted> {
+    let list: String = prefs.get(DELETED).unwrap_or_default();
+    let live: String = prefs.get(IDS).unwrap_or_default();
+    let mut kept = Vec::new();
+    for item in list.split_whitespace() {
+        let Some((id, at)) = item.split_once(':') else {
+            continue;
+        };
+        // One that came back from elsewhere is in the list again.
+        if live.split_whitespace().any(|l| l == id) {
+            continue;
+        }
+        let at = at.parse().unwrap_or(now);
+        let saved = prefs.get::<String>(&key(id)).and_then(|s| Saved::parse(&s));
+        match saved {
+            Some(saved) if now - at < KEEP_MS => {
+                let (title, modified) = (saved.title.clone(), saved.modified);
+                let doc = Doc::new(id.into(), title, modified, saved.sheet());
+                kept.push(Deleted { doc, at });
+            }
+            _ => drop(remove(prefs, id)),
+        }
+    }
+    save_deleted(prefs, &kept);
+    kept
+}
+
+pub fn save_deleted(prefs: &mut Prefs, deleted: &[Deleted]) -> bool {
+    let list: Vec<String> = (deleted.iter())
+        .map(|d| format!("{}:{}", d.doc.id, d.at))
+        .collect();
+    prefs.set(DELETED, &list.join(" ")).is_ok()
+}

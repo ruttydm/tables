@@ -99,6 +99,9 @@ tables rule prices.csv --on value --when '< 0' --color red
 - `tables card … --link other.csv` opens the file a figure comes from.
 - Colours: gray, red, orange, yellow, green, teal, blue, purple, pink, and accent, which follows
   the person's theme. Keep red and orange for what needs attention.
+  A fill also comes in `pale`, `medium` and `deep`: `--fill 'deep blue'`.
+- `=SPARK(B2:M2)` as a column's formula, or `=SPARK(@jan, @feb, @mar)`, draws each row's numbers as
+  a small line in its cell.
 - A command on the same card or chart again changes it. `--remove` takes it away.
 - `render` it in `--theme light` and `--theme dark`, and look for cut off text.
 

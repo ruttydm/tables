@@ -24,6 +24,7 @@ pub fn json_value(s: &Source, p: Pos) -> Json {
         Value::Empty => Json::Null,
         Value::Bool(b) => json!(b),
         Value::Text(t) => json!(&**t),
+        Value::Spark(_) => json!(s.calc.display(&s.sheet, p)),
         Value::Err(e) => json!(e.text()),
         Value::Num(_) if matches!(c.format, Format::Date | Format::DateTime) => {
             json!(s.calc.plain(p))
