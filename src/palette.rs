@@ -317,7 +317,8 @@ impl Palette {
     }
 }
 
-#[cfg(test)]
+// Themes come from Omarchy, which only the Linux app reads.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::omarchy;
