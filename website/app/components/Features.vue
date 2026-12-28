@@ -10,7 +10,24 @@ const left = [
   ['Dining out', '$300.00', '$352.80', '-$52.80'],
   ['Utilities', '$220.00', '$241.10', '-$21.10'],
 ]
-const tints = ['gray', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink']
+// The fill menu: each color pale to deep, in light and dark mode, as in theme.rs. No Fill heads the
+// gray column, so the grays start one shade down.
+const shades = {
+  gray: [['#f6f6f8', '#e6e6ea', '#cdcdd6'], ['#202021', '#323235', '#48484e']],
+  red: [['#fef4f3', '#ffdddb', '#ffb9b6', '#ff8987'], ['#271e1d', '#472928', '#6d3635', '#984343']],
+  orange: [['#fef7f2', '#ffe1d0', '#ffc09a', '#ff934a'], ['#261f1a', '#452c1d', '#6a3b1d', '#934c17']],
+  yellow: [['#fff9e2', '#ffecb3', '#ffd86c', '#f8c20d'], ['#29210d', '#443203', '#614700', '#825e00']],
+  green: [['#effaf1', '#d0f0d5', '#9fe0ac', '#5fcc7c'], ['#1c221d', '#233927', '#285433', '#2a733f']],
+  teal: [['#ecfafa', '#c5f0ef', '#84e0df', '#07caca'], ['#1a2222', '#193939', '#065454', '#047070']],
+  blue: [['#f2f7fe', '#d7e8fe', '#add1fe', '#7ab4fe'], ['#1c2128', '#233449', '#2a4a73', '#3063a1']],
+  purple: [['#f8f5ff', '#e9e1ff', '#d4c2ff', '#bc9cff'], ['#211f27', '#362e47', '#4e3f6e', '#6a519a']],
+  pink: [['#fff3f8', '#ffdbea', '#ffb4d7', '#fb83bf'], ['#261e21', '#442936', '#68364f', '#90436b']],
+}
+const fills = [0, 1, 2, 3].flatMap(row => Object.entries(shades).map(([tint, [light, dark]]) => {
+  const shade = tint === 'gray' ? row - 1 : row
+  if (shade < 0) return { key: 'none', tint: 'none' }
+  return { key: `${tint}-${shade}`, tint, on: tint === 'green' && shade === 1, face: `light-dark(${light[shade]}, ${dark[shade]})` }
+}))
 </script>
 
 <template>
@@ -40,7 +57,7 @@ const tints = ['gray', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purp
       </div>
       <div class="picture" aria-hidden="true">
         <div class="swatches">
-          <span v-for="tint in tints" :key="tint" :class="[tint, { on: tint === 'green' }]" />
+          <span v-for="f in fills" :key="f.key" :class="[f.tint, { on: f.on }]" :style="f.face && { background: f.face }" />
         </div>
         <div class="sheet formats">
           <b class="green">Left over</b><b class="num green ink">$2,739.96</b>
@@ -100,7 +117,7 @@ const tints = ['gray', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purp
       </div>
       <div class="picture" aria-hidden="true">
         <div class="menu places">
-          <span>On This Mac Only</span>
+          <span>On My Mac</span>
           <hr>
           <span class="checked">iCloud Drive</span>
           <span>Dropbox</span>
@@ -139,7 +156,8 @@ Utilities,220,241.1</pre>
 
 /* Pieces of the grid */
 .sheet { display: grid; background: var(--bg); border: solid var(--line); border-width: 1px 0 0 1px; }
-.sheet > * { position: relative; min-width: 0; padding: 7px 10px; border: solid var(--line); border-width: 0 1px 1px 0; white-space: nowrap; }
+/* Lines between cells are see-through, as in the app, so they show on a cell's fill. */
+.sheet > * { position: relative; min-width: 0; padding: 7px 10px; border: solid light-dark(#00002614, #f5f5ff14); border-width: 0 1px 1px 0; white-space: nowrap; }
 .sheet b { font-weight: 600; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .formula { grid-template-columns: 1fr 1fr; }
@@ -163,20 +181,22 @@ Utilities,220,241.1</pre>
 .hint b { color: var(--text); font-weight: 600; }
 .formula { margin-bottom: 42px; }
 
-.swatches { display: flex; justify-content: space-between; margin-bottom: 20px; }
-.swatches span { width: 24px; height: 24px; border-radius: 50%; background: var(--fill); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 25%, transparent); }
-.swatches .on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.swatches { display: grid; grid-template-columns: repeat(9, minmax(0, 22px)); justify-content: space-between; gap: 6px 0; margin-bottom: 20px; }
+.swatches span { position: relative; aspect-ratio: 1; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent); }
+.swatches .none { --ink: var(--text); background: var(--bg); }
+.swatches .on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent), 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.swatches .on::after { content: ''; position: absolute; left: 50%; top: 45%; width: 4px; height: 8px; border: solid var(--text); border-width: 0 1.6px 1.6px 0; transform: translate(-50%, -50%) rotate(42deg); }
 .sheet .green { background: var(--fill); }
 .sheet .ink { color: var(--ink); }
-.gray { --fill: light-dark(#f1f1f4, #303034); --ink: light-dark(#75757a, #9a9aa0); }
-.red { --fill: light-dark(#ffe3e0, #532a28); --ink: light-dark(#d0021b, #ff7b74); }
-.orange { --fill: light-dark(#ffead5, #523620); --ink: light-dark(#c04c00, #ffa24d); }
-.yellow { --fill: light-dark(#fff4c7, #4b4119); --ink: light-dark(#8f6b00, #f7ce46); }
-.green { --fill: light-dark(#dcf5e1, #1f4429); --ink: light-dark(#1b8040, #4cd673); }
-.teal { --fill: light-dark(#d8f2f2, #1c4345); --ink: light-dark(#0b7a84, #5cd5de); }
-.blue { --fill: light-dark(#dfecff, #22395c); --ink: light-dark(#0a62d0, #6caeff); }
-.purple { --fill: light-dark(#ece5fd, #3d3159); --ink: light-dark(#7d3fc2, #c79bff); }
-.pink { --fill: light-dark(#ffe4ef, #512b3d); --ink: light-dark(#c4276b, #ff86b5); }
+.gray { --fill: light-dark(#e6e6ea, #323235); --ink: light-dark(#75757a, #9a9aa0); }
+.red { --fill: light-dark(#ffdddb, #472928); --ink: light-dark(#d0021b, #ff7b74); }
+.orange { --fill: light-dark(#ffe1d0, #452c1d); --ink: light-dark(#c04c00, #ffa24d); }
+.yellow { --fill: light-dark(#ffecb3, #443203); --ink: light-dark(#8f6b00, #f7ce46); }
+.green { --fill: light-dark(#d0f0d5, #233927); --ink: light-dark(#1b8040, #4cd673); }
+.teal { --fill: light-dark(#c5f0ef, #193939); --ink: light-dark(#0b7a84, #5cd5de); }
+.blue { --fill: light-dark(#d7e8fe, #233449); --ink: light-dark(#0a62d0, #6caeff); }
+.purple { --fill: light-dark(#e9e1ff, #362e47); --ink: light-dark(#7d3fc2, #c79bff); }
+.pink { --fill: light-dark(#ffdbea, #442936); --ink: light-dark(#c4276b, #ff86b5); }
 .new.red { color: var(--ink); }
 
 /* Menus, as macOS draws them */

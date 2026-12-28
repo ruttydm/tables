@@ -212,7 +212,7 @@ tables style invoices.csv A+2:H+2 --bold --fill accent --line above
 | Colours by value | `tables rule` for cells and rows, `--signs` for a card |
 | Colours | `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, and `accent` for your theme's own |
 
-Cards and charts take formulas, so they follow the data. `B+2` is the second row under the data, and `{B+2}` is that cell in a formula: both stay right when rows are added. Colours come from your theme, light or dark.
+Cards and charts take formulas, so they follow the data. `B+2` is the second row under the data, and `{B+2}` is that cell in a formula: both stay right when rows are added. Colours come from your theme, light or dark, and a fill also comes in `pale`, `medium` and `deep`, such as `"deep blue"`.
 
 It is all kept in the `.view.toml` file described under [Formulas](#formulas), and the CSV stays as it was.
 
@@ -255,7 +255,7 @@ You can undo an agent's edits one step at a time, and agents can't delete a whol
 
 ## Formulas
 
-There are 148 functions, from `SUM` and `IF` to `XLOOKUP`, `FILTER` and `SUMIFS`. `tables functions` lists them.
+There are 149 functions, from `SUM` and `IF` to `XLOOKUP`, `FILTER` and `SUMIFS`. `=SPARK(B2:M2)` draws its numbers as a small line inside the cell. `tables functions` lists them.
 
 | Write | For |
 | --- | --- |

@@ -21,7 +21,7 @@ pub struct Theme {
     /// `muted` on the sidebar, made of translucent text so a selected row's colour shows through.
     pub secondary: Color,
     pub faint: Color,
-    /// Lines between cells.
+    /// Lines between cells. See-through, so they also show on a cell's fill.
     pub line: Color,
     /// Lines between parts of the window.
     pub edge: Color,
@@ -49,7 +49,7 @@ pub fn theme(dark: bool) -> Theme {
             muted: c(0xA1A1A8),
             secondary: Color::srgba(0xF2F2F59A),
             faint: c(0x75757C),
-            line: c(0x2D2D30),
+            line: Color::srgba(0xF5F5FF14),
             edge: c(0x37373A),
             accent: c(0x34C15A),
             on_accent: c(0x06270F),
@@ -71,7 +71,7 @@ pub fn theme(dark: bool) -> Theme {
             muted: c(0x6E6E73),
             secondary: Color::srgba(0x1D1D1F9F),
             faint: c(0x98989D),
-            line: c(0xEBEBEE),
+            line: Color::srgba(0x00002614),
             edge: c(0xE1E1E5),
             accent: c(0x1F9D4D),
             on_accent: c(0xFFFFFF),
@@ -93,32 +93,68 @@ impl Theme {
     }
 
     pub fn fill(&self, t: Tint) -> Color {
+        if let Some(rgb) = t.fixed() {
+            return Color::srgb(rgb);
+        }
         if let Some(d) = &self.desktop {
             return d.fill(t).color();
         }
-        Color::srgb(match (t, self.dark) {
-            (Tint::Gray, false) => 0xF1F1F4,
-            (Tint::Red, false) => 0xFFE3E0,
-            (Tint::Orange, false) => 0xFFEAD5,
-            (Tint::Yellow, false) => 0xFFF4C7,
-            (Tint::Green | Tint::Accent, false) => 0xDCF5E1,
-            (Tint::Teal, false) => 0xD8F2F2,
-            (Tint::Blue, false) => 0xDFECFF,
-            (Tint::Purple, false) => 0xECE5FD,
-            (Tint::Pink, false) => 0xFFE4EF,
-            (Tint::Gray, true) => 0x303034,
-            (Tint::Red, true) => 0x532A28,
-            (Tint::Orange, true) => 0x523620,
-            (Tint::Yellow, true) => 0x4B4119,
-            (Tint::Green | Tint::Accent, true) => 0x1F4429,
-            (Tint::Teal, true) => 0x1C4345,
-            (Tint::Blue, true) => 0x22395C,
-            (Tint::Purple, true) => 0x3D3159,
-            (Tint::Pink, true) => 0x512B3D,
-        })
+        // Each of `Tint::ALL`, pale to deep. A shade has one lightness across colours, so
+        // default text reads on every one, except that yellow sits a little lighter: a yellow
+        // as dark as the others turns mustard.
+        #[rustfmt::skip]
+        const LIGHT: [[u32; 4]; 9] = [
+            [0xF6F6F8, 0xE6E6EA, 0xCDCDD6, 0xB0B0BD], // Gray
+            [0xFEF4F3, 0xFFDDDB, 0xFFB9B6, 0xFF8987], // Red
+            [0xFEF7F2, 0xFFE1D0, 0xFFC09A, 0xFF934A], // Orange
+            [0xFFF9E2, 0xFFECB3, 0xFFD86C, 0xF8C20D], // Yellow
+            [0xEFFAF1, 0xD0F0D5, 0x9FE0AC, 0x5FCC7C], // Green
+            [0xECFAFA, 0xC5F0EF, 0x84E0DF, 0x07CACA], // Teal
+            [0xF2F7FE, 0xD7E8FE, 0xADD1FE, 0x7AB4FE], // Blue
+            [0xF8F5FF, 0xE9E1FF, 0xD4C2FF, 0xBC9CFF], // Purple
+            [0xFFF3F8, 0xFFDBEA, 0xFFB4D7, 0xFB83BF], // Pink
+        ];
+        #[rustfmt::skip]
+        const DARK: [[u32; 4]; 9] = [
+            [0x202021, 0x323235, 0x48484E, 0x61616A], // Gray
+            [0x271E1D, 0x472928, 0x6D3635, 0x984343], // Red
+            [0x261F1A, 0x452C1D, 0x6A3B1D, 0x934C17], // Orange
+            [0x29210D, 0x443203, 0x614700, 0x825E00], // Yellow
+            [0x1C221D, 0x233927, 0x285433, 0x2A733F], // Green
+            [0x1A2222, 0x193939, 0x065454, 0x047070], // Teal
+            [0x1C2128, 0x233449, 0x2A4A73, 0x3063A1], // Blue
+            [0x211F27, 0x362E47, 0x4E3F6E, 0x6A519A], // Purple
+            [0x261E21, 0x442936, 0x68364F, 0x90436B], // Pink
+        ];
+        // The accent is this theme's green.
+        let (color, shade) = t.place().unwrap_or((Tint::GREEN, Tint::LIGHT));
+        let shades = if self.dark { &DARK } else { &LIGHT };
+        Color::srgb(shades[color as usize][shade as usize])
+    }
+
+    /// Text of no chosen colour, on a cell's fill. A fixed fill can be dark in light mode or the
+    /// reverse, so its text is whichever of black and white stands out more.
+    pub fn text_on(&self, fill: Option<Tint>) -> Color {
+        let Some(rgb) = fill.and_then(Tint::fixed) else {
+            return self.text;
+        };
+        let part = |shift: u32| {
+            let c = f64::from(rgb >> shift & 0xFF) / 255.0;
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let light = 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0);
+        // Where both have the same WCAG contrast.
+        Color::srgb(if light > 0.205 { 0x1D_1D1F } else { 0xFF_FFFF })
     }
 
     pub fn ink(&self, t: Tint) -> Color {
+        if let Some(rgb) = t.fixed() {
+            return Color::srgb(rgb);
+        }
         if let Some(d) = &self.desktop {
             return d.ink(t).color();
         }
@@ -141,11 +177,17 @@ impl Theme {
             (Tint::Blue, true) => 0x6CAEFF,
             (Tint::Purple, true) => 0xC79BFF,
             (Tint::Pink, true) => 0xFF86B5,
+            (Tint::Shade { color, .. }, _) => return self.ink(Tint::ALL[color as usize]),
+            (Tint::Black | Tint::White | Tint::Tailwind { .. }, _) => unreachable!("fixed"),
         })
     }
 
     /// A cell filled with a colour at full strength, and text that reads on it.
     pub fn solid(&self, t: Tint) -> (Color, Color) {
+        if t.fixed().is_some() {
+            return (self.fill(t), self.text_on(Some(t)));
+        }
+        let t = t.plain();
         if let Some(d) = &self.desktop {
             let (face, ink) = d.solid(t);
             return (face.color(), ink.color());
@@ -159,6 +201,10 @@ impl Theme {
 
     /// Bars and lines in charts, and shades behind numbers when paler.
     pub fn mark(&self, t: Tint) -> Color {
+        if let Some(rgb) = t.fixed() {
+            return Color::srgb(rgb);
+        }
+        let t = t.plain();
         if let Some(d) = &self.desktop {
             return d.mark(t).color();
         }
@@ -175,6 +221,9 @@ impl Theme {
             Tint::Blue => 0x3B8BF0,
             Tint::Purple => 0x9A6BE0,
             Tint::Pink => 0xEA5C96,
+            Tint::Shade { .. } | Tint::Black | Tint::White | Tint::Tailwind { .. } => {
+                unreachable!("a plain colour")
+            }
         })
     }
 
@@ -272,7 +321,7 @@ pub mod icons {
         CHEVRON r#"<path d="M6.5 8.25L10 11.75l3.5-3.5"/>"#;
         LETTER r#"<path d="M5.5 12.5L10 2.5l4.5 10M7 9.25h6"/>"#;
         BUCKET r#"<path d="M9 3.5l6.5 6.5-5.4 5.4a1.5 1.5 0 0 1-2.1 0l-4.4-4.4a1.5 1.5 0 0 1 0-2.1zM3.4 10h12M7 1.75L9 3.5"/><path d="M17.25 13.25s1.25 1.5 1.25 2.4a1.25 1.25 0 0 1-2.5 0c0-.9 1.25-2.4 1.25-2.4z"/>"#;
-        TRASH r#"<path d="M3.75 5.5h12.5M8 5.25V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25M5.25 5.5l.6 9.6a1.75 1.75 0 0 0 1.75 1.65h4.8a1.75 1.75 0 0 0 1.75-1.65l.6-9.6M8.5 8.75v4.75M11.5 8.75v4.75"/>"#;
+        TRASH r#"<path d="M3.5 5.5h13M7.5 5.5V4.5a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v1M5 5.5l.75 9.6a1.5 1.5 0 0 0 1.5 1.4h5.5a1.5 1.5 0 0 0 1.5-1.4L15 5.5M8 8.5v5M10 8.5v5M12 8.5v5"/>"#;
         COPY r#"<rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M4.75 13A1.75 1.75 0 0 1 3.5 11.25V5.5a2 2 0 0 1 2-2h5.75A1.75 1.75 0 0 1 13 4.75"/>"#;
         CLOUD r#"<path d="M6 15.5a3.75 3.75 0 0 1-.6-7.45 4.75 4.75 0 0 1 9.2.95 3.3 3.3 0 0 1-.35 6.5z"/>"#;
         LAPTOP r#"<rect x="4" y="4.5" width="12" height="8.5" rx="1.5"/><path d="M2.5 15.5h15"/>"#;
@@ -286,5 +335,6 @@ pub mod icons {
         FOLDER r#"<path d="M3 6a1.75 1.75 0 0 1 1.75-1.75h3l1.75 2h5.75A1.75 1.75 0 0 1 17 8v6a1.75 1.75 0 0 1-1.75 1.75H4.75A1.75 1.75 0 0 1 3 14z"/>"#;
         CLOSE r#"<path d="M6 6l8 8M14 6l-8 8"/>"#;
         CHECK r#"<path d="M4.5 10.5l3.5 3.5 7.5-8"/>"#;
+        RECOVER r#"<path d="M4.5 8.5h7.25a4 4 0 0 1 0 8H8M7.5 5.25L4.25 8.5l3.25 3.25"/>"#;
     }
 }

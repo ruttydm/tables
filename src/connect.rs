@@ -234,14 +234,22 @@ impl Connect {
 
     fn write(&self, kind: Kind, on: bool) -> Result<(), String> {
         let exe = self.exe.to_string_lossy();
-        // macOS runs a fresh download from a passing copy, and a disk image goes away.
-        if on && (exe.contains("/AppTranslocation/") || exe.starts_with("/Volumes/")) {
-            return Err("Move Tables to your Applications folder first, then open it again".into());
+        if on {
+            check_installed(&exe)?;
         }
         let path = kind.settings(&self.home);
         let text = kind.edit(&read(&path)?, on.then_some(&*exe))?;
         replace(&path, &text).map_err(|e| format!("Couldn’t save its settings: {e}"))
     }
+}
+
+/// Refuses a place the app won't stay in. macOS runs a fresh download from a passing copy, and a
+/// disk image goes away.
+pub fn check_installed(path: &str) -> Result<(), String> {
+    if path.contains("/AppTranslocation/") || path.starts_with("/Volumes/") {
+        return Err("Move Tables to your Applications folder first, then open it again".into());
+    }
+    Ok(())
 }
 
 /// A settings file's text. An app that has never been opened may not have one.

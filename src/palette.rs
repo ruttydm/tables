@@ -132,7 +132,7 @@ impl Palette {
     /// marked red and green have to stay apart in those too, so the hue is then the name's own,
     /// at the theme's lightness.
     pub fn tint(&self, t: Tint) -> Rgb {
-        let (own, hue) = match t {
+        let (own, hue) = match t.plain() {
             Tint::Gray => return self.over(0.55),
             // A grey accent stays grey.
             Tint::Accent if self.accent.lch()[1] < 0.03 => return self.over(0.55),
@@ -145,6 +145,9 @@ impl Palette {
             Tint::Blue => (self.blue, 258.0),
             Tint::Purple => (self.magenta, 305.0),
             Tint::Pink => (self.magenta.mix(self.red, 0.5), 355.0),
+            Tint::Shade { .. } | Tint::Black | Tint::White | Tint::Tailwind { .. } => {
+                return Rgb::hex(t.fixed().unwrap_or_default());
+            }
         };
         let [l, c, h] = own.lch();
         let off = (h - hue + 540.0).rem_euclid(360.0) - 180.0;
@@ -161,13 +164,36 @@ impl Palette {
         Rgb::from_lch([l, c, if near { h } else { hue }])
     }
 
+    /// Behind a cell. The deepest shade is as strong as the theme's text can still be read on, and
+    /// the others are spread out below it.
     pub fn fill(&self, t: Tint) -> Rgb {
-        match t {
-            Tint::Gray => self.over(0.09),
-            t => self
-                .bg
-                .mix(self.tint(t), if self.dark { 0.24 } else { 0.22 }),
-        }
+        let gray = t.plain() == Tint::Gray;
+        let face = |much: f32| {
+            if gray {
+                self.over(much)
+            } else {
+                self.bg.mix(self.tint(t), much)
+            }
+        };
+        let light = match (gray, self.dark) {
+            (true, _) => 0.09,
+            (_, true) => 0.24,
+            (_, false) => 0.22,
+        };
+        let Tint::Shade { shade, .. } = t else {
+            return face(light);
+        };
+        let most = if gray { 0.3 } else { 0.62 };
+        let deep = (0..=20)
+            .map(|i| most + (light - most) * i as f32 / 20.0)
+            .find(|m| face(*m).contrast(self.fg) >= 4.5)
+            .unwrap_or(light)
+            .max(light * 1.4);
+        face(match shade {
+            0 => light * 0.5,
+            2 => (light + deep) / 2.0,
+            _ => deep,
+        })
     }
 
     pub fn ink(&self, t: Tint) -> Rgb {
@@ -231,7 +257,8 @@ impl Palette {
                 .legible(&[self.over(0.08)], self.fg, 4.5)
                 .color(),
             faint: c(0.42),
-            line: c(0.1),
+            // See-through, as they are drawn over fills.
+            line: self.fg.color().alpha(0.1),
             edge: c(0.16),
             accent: accent.color(),
             on_accent: on_accent.color(),
@@ -329,9 +356,31 @@ mod tests {
                 2.9,
             );
             for t in Tint::ALL {
-                read(t.name(), p.ink(t), p.bg, 4.4);
-                read(t.name(), p.ink(t), p.fill(t), 4.4);
+                read(&t.name(), p.ink(t), p.bg, 4.4);
+                read(&t.name(), p.ink(t), p.fill(t), 4.4);
                 read(&format!("text on {}", t.name()), p.fg, p.fill(t), 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fills_shades_are_apart_and_text_reads_on_them() {
+        for (name, p) in stock() {
+            for color in 0..Tint::ALL.len() as u8 {
+                let shades = [0, 1, 2, 3].map(|shade| Tint::shaded(color, shade));
+                for t in shades {
+                    let got = p.fg.contrast(p.fill(t));
+                    assert!(got >= 3.0, "{name}: text on {} is {got:.2}:1", t.name());
+                }
+                for two in shades.windows(2) {
+                    let [a, b] = [two[0], two[1]].map(|t| p.fill(t).contrast(p.bg));
+                    assert!(
+                        b > a * 1.02,
+                        "{name}: {} is like {}",
+                        two[1].name(),
+                        two[0].name()
+                    );
+                }
             }
         }
     }

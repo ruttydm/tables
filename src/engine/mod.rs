@@ -13,6 +13,7 @@ pub mod parse;
 pub mod refs;
 pub mod schema;
 pub mod sheet;
+pub mod tailwind;
 pub mod value;
 
 #[cfg(test)]

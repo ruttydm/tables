@@ -38,8 +38,8 @@ pub fn instructions() -> String {
          written to at once; open_file adds one. Amounts carry their currency: adding euros to dollars is \
          an error, SUMIN(\"EUR\", amounts, dates) converts each at its own day's rate, and FX(\"USD\", \
          \"EUR\", date) is the rate. Columns with a heading can be named: =SUM(amount), =[@amount]*2. Other \
-         tables are read as =SUM(prices.csv!amount) or ='Monthly Budget'!B4. There are no merged cells. \
-         The `tables` command does all this without the window. It also adds titles, figures on cards, charts, \
+         tables are read as =SUM(prices.csv!amount) or ='Monthly Budget'!B4. =SPARK(B2:M2) draws a small trend line \
+         inside its cell. There are no merged cells. The `tables` command does all this without the window. It also adds titles, figures on cards, charts, \
          badges and bars, and draws tables as pictures: see `tables help`. Functions: {}.",
         names.join(", ")
     )
@@ -54,11 +54,16 @@ pub fn tools() -> Vec<Json> {
             \"12%\" and \"2026-03-01\" also set the cell's format. Start text with ' to keep it as \
             text. null leaves a cell as it is and \"\" empties it."
     });
-    let tints: Vec<Json> = Tint::ALL
-        .iter()
-        .map(|t| json!(t.name()))
-        .chain([Json::Null])
-        .collect();
+    let named = Tint::ALL.map(Tint::name).join(", ");
+    let tint = |what: &str, shades: &str| {
+        json!({
+            "type": ["string", "null"],
+            "description": format!(
+                "{what} color: {named}, which suit light and dark mode.{shades} Black and White \
+                 stay the same in both."
+            ),
+        })
+    };
     let tool = |name: &str, about: &str, reads: bool, required: &[&str], properties: Json| {
         json!({
             "name": name,
@@ -123,12 +128,16 @@ pub fn tools() -> Vec<Json> {
             &["table", "range"],
             json!({
                 "table": table,
-                "range": {"type": "string", "description": "Such as A1:D1, or B:B for a column's cells in use."},
+                "range": {"type": "string", "description": "Such as A1:D1, or B:B for a column's cells in use. Separate several with commas, such as A2:D2,A4:D4,A6:D6, to format them all in one step."},
                 "bold": {"type": "boolean"},
                 "italic": {"type": "boolean"},
                 "align": {"enum": ["Left", "Center", "Right", null]},
-                "color": {"enum": tints, "description": "Text color."},
-                "fill": {"enum": tints, "description": "Background color."},
+                "color": tint("Text", ""),
+                "fill": tint(
+                    "Background",
+                    " Each also comes Pale, Medium or Deep, such as \"Deep Blue\"; the plain name \
+                     is the Light shade.",
+                ),
                 "format": {"enum": ["Auto", "Number", "Currency", "Percent", "Date", "DateTime", "Text"]},
                 "currency": {"type": "string", "description": "Shows the cells as amounts in a currency, such as EUR. It converts nothing."},
                 "decimals": {"type": ["integer", "null"], "minimum": 0, "maximum": 10},
@@ -552,43 +561,66 @@ fn write(app: &mut App, a: Write, tx: &mut Tx) -> Reply {
 
 fn format(app: &mut App, a: Restyle, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
-    let r = app.docs[i].sheet.trim(rect(&a.range)?);
-    let in_use = used(&app.docs[i].sheet).is_some_and(|u| u.contains(r.max));
-    if !in_use && u64::from(r.cols()) * u64::from(r.rows()) > FORMAT_LIMIT {
-        return Err(format!("{r} is too many cells to format at once."));
+    let sheet = &app.docs[i].sheet;
+    let rects = a
+        .range
+        .split(',')
+        .map(|range| Ok(sheet.trim(rect(range.trim())?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let u = used(sheet);
+    let new: u64 = rects
+        .iter()
+        .filter(|r| !u.is_some_and(|u| u.contains(r.max)))
+        .map(|r| u64::from(r.cols()) * u64::from(r.rows()))
+        .sum();
+    if new > FORMAT_LIMIT {
+        return Err(format!(
+            "{} is too many cells to format at once.",
+            a.range.trim()
+        ));
+    }
+    let tailwind = |t: Option<Option<Tint>>| matches!(t, Some(Some(Tint::Tailwind { .. })));
+    if tailwind(a.color) || tailwind(a.fill) {
+        return Err(
+            "Tailwind colors are only kept on cells that already had them. Use one like \
+                    Green or Deep Blue."
+                .into(),
+        );
     }
     if a.decimals.flatten().is_some_and(|d| d > 10) {
         return Err("decimals goes up to 10.".into());
     }
     let id = app.docs[i].id.clone();
     app.change_at(i, tx, |s| {
-        if let Some(cur) = a.currency {
-            s.set_currency(r, cur);
+        for &r in &rects {
+            if let Some(cur) = a.currency {
+                s.set_currency(r, cur);
+            }
+            // A file's columns show one way, from top to bottom.
+            let shape = |c: &mut Column| {
+                if let Some(format) = a.format {
+                    (c.format, c.money, c.decimals) = (format, Money::None, None);
+                }
+                c.decimals = a.decimals.unwrap_or(c.decimals);
+            };
+            let shaped = (a.format.is_some() || a.decimals.is_some()) && s.set_columns(r, shape);
+            s.restyle(r, |st| {
+                st.bold = a.bold.unwrap_or(st.bold);
+                st.italic = a.italic.unwrap_or(st.italic);
+                st.align = a.align.unwrap_or(st.align);
+                st.color = a.color.unwrap_or(st.color);
+                st.fill = a.fill.unwrap_or(st.fill);
+                if shaped {
+                    return;
+                }
+                if let Some(format) = a.format {
+                    st.format = format;
+                    st.decimals = None;
+                    st.currency = a.currency;
+                }
+                st.decimals = a.decimals.unwrap_or(st.decimals);
+            });
         }
-        // A file's columns show one way, from top to bottom.
-        let shape = |c: &mut Column| {
-            if let Some(format) = a.format {
-                (c.format, c.money, c.decimals) = (format, Money::None, None);
-            }
-            c.decimals = a.decimals.unwrap_or(c.decimals);
-        };
-        let shaped = (a.format.is_some() || a.decimals.is_some()) && s.set_columns(r, shape);
-        s.restyle(r, |st| {
-            st.bold = a.bold.unwrap_or(st.bold);
-            st.italic = a.italic.unwrap_or(st.italic);
-            st.align = a.align.unwrap_or(st.align);
-            st.color = a.color.unwrap_or(st.color);
-            st.fill = a.fill.unwrap_or(st.fill);
-            if shaped {
-                return;
-            }
-            if let Some(format) = a.format {
-                st.format = format;
-                st.decimals = None;
-                st.currency = a.currency;
-            }
-            st.decimals = a.decimals.unwrap_or(st.decimals);
-        })
     });
     report(app, &id, None)
 }

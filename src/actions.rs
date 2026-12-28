@@ -132,6 +132,7 @@ impl App {
             Key::Home => self.go((-(crate::engine::refs::MAX_COLS as i32), 0), shift, tx),
             Key::Escape if self.popover.is_some() => self.popover = None,
             Key::Escape if self.find.is_some() => self.close_find(tx),
+            Key::Escape if self.showing_deleted => self.showing_deleted = false,
             Key::Escape => self.clip = None,
             _ => return false,
         }
@@ -154,6 +155,12 @@ impl App {
             }
             "find-next" | "find-back" if self.find.is_some() => {
                 self.find_next(id == "find-back", tx);
+                return true;
+            }
+            "deleted" => {
+                self.swipe.close();
+                self.sidebar = true;
+                self.showing_deleted = !self.showing_deleted && !self.deleted.is_empty();
                 return true;
             }
             #[cfg(unix)]

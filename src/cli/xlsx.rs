@@ -253,7 +253,7 @@ fn cells(s: &Source, t: &Theme, w: &mut Worksheet) -> Result<(), XlsxError> {
             let (back, ink) = if solid || accent.is_some() {
                 t.solid(tint)
             } else {
-                (t.fill(tint), t.text)
+                (t.fill(tint), t.text_on(Some(tint)))
             };
             f = f.set_background_color(rgb(back)).set_font_color(rgb(ink));
         }
@@ -313,6 +313,10 @@ fn cells(s: &Source, t: &Theme, w: &mut Worksheet) -> Result<(), XlsxError> {
             }
             Value::Text(text) => {
                 w.write_string_with_format(row, col, text.to_string(), &f)?;
+            }
+            // Drawn as blocks: ▁▃█.
+            Value::Spark(_) => {
+                w.write_string_with_format(row, col, calc.display(sheet, p), &f)?;
             }
             Value::Err(e) => {
                 w.write_string_with_format(row, col, e.text(), &f)?;

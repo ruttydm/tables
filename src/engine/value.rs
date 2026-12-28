@@ -81,6 +81,8 @@ pub enum Value {
     Text(Rc<str>),
     Bool(bool),
     Err(ErrorKind),
+    /// Numbers drawn as a small line.
+    Spark(Rc<[f64]>),
 }
 
 impl Value {
@@ -126,6 +128,7 @@ impl Value {
             Self::Bool(b) => Ok(f64::from(u8::from(*b))),
             Self::Err(e) => Err(*e),
             Self::Text(s) => parse_literal(s).0.number().ok_or(ErrorKind::Value),
+            Self::Spark(_) => Err(ErrorKind::Value),
         }
     }
 
@@ -137,7 +140,7 @@ impl Value {
             Self::Err(e) => Err(*e),
             Self::Text(s) if s.eq_ignore_ascii_case("true") => Ok(true),
             Self::Text(s) if s.eq_ignore_ascii_case("false") => Ok(false),
-            Self::Text(_) => Err(ErrorKind::Value),
+            Self::Text(_) | Self::Spark(_) => Err(ErrorKind::Value),
         }
     }
 
@@ -147,6 +150,7 @@ impl Value {
             Self::Num(n) | Self::Money(n, _) => Ok(general(*n, 15).into()),
             Self::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.into()),
             Self::Text(s) => Ok(s.clone()),
+            Self::Spark(ns) => Ok(blocks(ns).into()),
             Self::Err(e) => Err(*e),
         }
     }
@@ -158,8 +162,9 @@ impl Value {
             Self::Num(_) | Self::Money(..) => 0,
             Self::Text(_) => 1,
             Self::Bool(_) => 2,
-            Self::Err(_) => 3,
-            Self::Empty => 4,
+            Self::Spark(_) => 3,
+            Self::Err(_) => 4,
+            Self::Empty => 5,
         };
         if let (Some(a), Some(b)) = (self.number(), other.number()) {
             // 0.1 + 0.2 equals 0.3 to someone reading a table.
@@ -478,6 +483,31 @@ pub fn round_half_up(n: f64, places: i32) -> f64 {
     if places >= 0 { r / scale } else { r * scale }
 }
 
+/// How high each number is between the lowest, 0, and the highest, 1. Equal numbers are halfway.
+pub fn heights(ns: &[f64]) -> Vec<f64> {
+    let lo = ns.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = ns.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // Halved, since the distance between two numbers can be more than a number holds.
+    let span = hi / 2.0 - lo / 2.0;
+    ns.iter()
+        .map(|n| {
+            if span > 0.0 {
+                (n / 2.0 - lo / 2.0) / span
+            } else {
+                0.5
+            }
+        })
+        .collect()
+}
+
+/// A line of numbers where only text can go, such as a CSV file: `▁▃█`.
+fn blocks(ns: &[f64]) -> String {
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    (heights(ns).into_iter())
+        .map(|h| BLOCKS[(h * 7.0).round() as usize])
+        .collect()
+}
+
 /// How many digits an unformatted number shows: ten, or enough for the cents of a large one.
 fn auto_digits(n: f64) -> usize {
     let whole = if n == 0.0 {
@@ -527,6 +557,7 @@ pub fn display_in(v: &Value, format: Format, decimals: Option<u8>, l: &Locale) -
         Value::Text(s) => return s.to_string(),
         Value::Bool(b) => return if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Err(e) => return e.text().into(),
+        Value::Spark(ns) => return blocks(ns),
     };
     let plain = match format {
         Format::Auto | Format::Text => match decimals {
